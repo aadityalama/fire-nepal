@@ -283,7 +283,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
   }
 
   return (
-    <section id="family-household-workspace" className={`relative z-10 rounded-2xl border p-4 sm:p-5 ${card}`}>
+    <section id="family-household-workspace" className={`relative z-10 scroll-mt-24 rounded-2xl border p-4 sm:p-5 ${card}`}>
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-700/90 dark:text-emerald-300/75">
