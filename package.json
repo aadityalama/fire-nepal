@@ -78,7 +78,9 @@
     "db:apply-verify:finance-sot": "node scripts/apply-all-finance-sot-migrations.mjs && node scripts/verify-finance-sot-cross-browser.mjs",
     "db:verify:cashflow": "node scripts/verify-cashflow-production.mjs",
     "db:apply-verify:cashflow": "node scripts/apply-cashflow-snapshots-migration.mjs && node scripts/verify-cashflow-production.mjs",
-    "test:insurance-cloud-primary": "node --test scripts/insurance-cloud-primary-dedupe.test.mjs"
+    "test:insurance-cloud-primary": "node --test scripts/insurance-cloud-primary-dedupe.test.mjs",
+    "test:family-local-integration": "node --test scripts/family-local-integration.test.mjs",
+    "family:local:gateway": "node scripts/family-local-gateway.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.10.3",

@@ -828,6 +828,26 @@ create policy family_reminder_shares_select on public.family_reminder_shares for
     )
   );
 
+-- Reminder rows: members may SELECT (not UPDATE) reminders that are explicitly shared
+-- to a household they actively belong to. Own-row policies remain OR'd with this.
+drop policy if exists "Members read explicitly shared reminders" on public.scheduled_reminders;
+create policy "Members read explicitly shared reminders"
+  on public.scheduled_reminders for select
+  to authenticated
+  using (
+    exists (
+      select 1
+      from public.family_reminder_shares s
+      join public.family_household_members m
+        on m.household_id = s.household_id
+       and m.user_id = auth.uid()
+       and m.status = 'active'
+       and coalesce(m.can_view_shared, true) = true
+      where s.reminder_id = scheduled_reminders.id
+        and s.revoked_at is null
+    )
+  );
+
 -- Notifications: recipient only; no direct UPDATE (use mark_family_notification_read).
 drop policy if exists family_notifications_select on public.family_notifications;
 create policy family_notifications_select on public.family_notifications for select

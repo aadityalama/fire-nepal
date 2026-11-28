@@ -18,7 +18,10 @@ Artifacts (agent export): `/opt/cursor/artifacts/family-migrations-b2ce224-plus/
 
 ## Your next manual action (exact steps)
 
-### A. Create isolated staging Supabase (required)
+**Preferred (no second cloud project):** isolated local Supabase — see `docs/family-reminders-local-integration.md`  
+(`scripts/family-local-stack-up.sh` + `npm run test:family-local-integration`). Local Auth/PostgREST/RLS suite already **11/11 PASS** in the agent environment.
+
+### A. Optional cloud staging Supabase (only if you want a hosted staging project)
 
 1. Open [Supabase Dashboard](https://supabase.com/dashboard) → **New project** (name e.g. `fire-nepal-family-staging`).  
 2. Wait until the project is healthy.  
