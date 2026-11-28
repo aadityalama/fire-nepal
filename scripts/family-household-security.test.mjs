@@ -64,11 +64,16 @@ async function resetDb(client) {
   await client.query("grant create on schema public to family_test");
   // recreate stubs + migration
   const harness = fs.readFileSync(path.join(root, "scripts/family-household-security-harness.sql"), "utf8");
+  const membershipProtect = fs.readFileSync(
+    path.join(root, "supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql"),
+    "utf8",
+  );
   const migration = fs.readFileSync(
     path.join(root, "supabase/migrations/20261128120000_family_household_reminders.sql"),
     "utf8",
   );
   await client.query(harness);
+  await client.query(membershipProtect);
   await client.query(migration);
 
   // seed users
@@ -86,6 +91,14 @@ async function resetDb(client) {
       ($2, 'free', null),
       ($3, 'premium', null),
       ($4, 'free', null)`,
+    [A, B, C, D],
+  );
+  await client.query(
+    `insert into public.profiles (id, plan_type) values
+      ($1, 'elite'),
+      ($2, 'free'),
+      ($3, 'premium'),
+      ($4, 'free')`,
     [A, B, C, D],
   );
   await client.query(
@@ -403,13 +416,95 @@ test("Permission matrix smoke: anon has no table access", async () => {
   await client.query("begin");
   try {
     await asUser(client, C, "anon");
-    await assert.rejects(
+    await expectFail(
+      client,
       () => client.query(`select * from public.family_households`),
       /permission denied/i,
     );
   } finally {
     await client.query("rollback");
   }
+});
+
+test("Authenticated users cannot self-grant Elite via user_profiles or profiles", async () => {
+  await client.query("begin");
+  try {
+    await asUser(client, D);
+    await expectFail(
+      client,
+      () =>
+        client.query(`update public.user_profiles set membership_plan='elite' where id=$1`, [D]),
+      /not user-writable|42501/i,
+    );
+    await expectFail(
+      client,
+      () =>
+        client.query(
+          `update public.user_profiles set membership_expiry=now() + interval '1 year' where id=$1`,
+          [D],
+        ),
+      /not user-writable|42501/i,
+    );
+    await expectFail(
+      client,
+      () => client.query(`update public.profiles set plan_type='elite' where id=$1`, [D]),
+      /not user-writable|42501/i,
+    );
+    // service_role admin write still allowed
+    await asUser(client, D, "service_role");
+    await client.query(`update public.user_profiles set membership_plan='elite' where id=$1`, [D]);
+    const check = await client.query(`select membership_plan from public.user_profiles where id=$1`, [D]);
+    assert.equal(check.rows[0].membership_plan, "elite");
+    await client.query(`update public.user_profiles set membership_plan='free' where id=$1`, [D]);
+  } finally {
+    await client.query("rollback");
+  }
+});
+
+test("claim_family_ping_batch enforces idempotency and cooldown atomically", async () => {
+  const hid = householdId;
+  assert.ok(hid);
+  // Re-accept B if left removed earlier
+  await client.query("begin");
+  await asUser(client, A, "service_role");
+  await client.query(`select set_config('fire_nepal.family_member_write', '1', true)`);
+  await client.query(
+    `insert into public.family_household_members (household_id, user_id, role, status)
+     values ($1, $2, 'member', 'active')
+     on conflict (household_id, user_id) do update
+       set status='active', removed_at=null`,
+    [hid, B],
+  );
+  await client.query("commit");
+
+  const key = `idem-${Date.now()}`;
+  await client.query("begin");
+  await asUser(client, A, "service_role");
+  const first = await client.query(
+    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    [hid, A, key],
+  );
+  assert.equal(first.rows[0].claim.status, "claimed");
+  const second = await client.query(
+    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    [hid, A, key],
+  );
+  assert.equal(second.rows[0].claim.status, "in_progress");
+  await client.query(
+    `update public.family_ping_batches set status='completed' where idempotency_key=$1`,
+    [key],
+  );
+  const third = await client.query(
+    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    [hid, A, key],
+  );
+  assert.equal(third.rows[0].claim.status, "duplicate");
+  const limited = await client.query(
+    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    [hid, A, `${key}-next`],
+  );
+  assert.equal(limited.rows[0].claim.status, "rate_limited");
+  await client.query("commit");
 });
 
 test.after(async () => {

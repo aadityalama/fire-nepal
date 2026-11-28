@@ -613,27 +613,6 @@ async function pingCooldownRemaining(sb: Sb, householdId: string, actorUserId: s
   return Math.max(0, remaining);
 }
 
-async function assertPingRateLimit(sb: Sb, householdId: string, actorUserId: string) {
-  const cooldown = await pingCooldownRemaining(sb, householdId, actorUserId);
-  if (cooldown > 0) {
-    throw Object.assign(new Error(`Please wait ${cooldown}s before notifying family again`), {
-      status: 429,
-      cooldown,
-    });
-  }
-  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  const { count } = await sb
-    .from("family_ping_batches")
-    .select("id", { count: "exact", head: true })
-    .eq("actor_user_id", actorUserId)
-    .eq("household_id", householdId)
-    .eq("status", "completed")
-    .gte("created_at", hourAgo);
-  if ((count ?? 0) >= FAMILY_PING_MAX_PER_HOUR) {
-    throw Object.assign(new Error("Hourly family notify limit reached"), { status: 429 });
-  }
-}
-
 export async function sendFamilyNotify(
   sb: Sb,
   input: {
@@ -649,42 +628,6 @@ export async function sendFamilyNotify(
   if (!key) throw Object.assign(new Error("idempotencyKey required"), { status: 400 });
 
   const adminEarly = requireServiceRole();
-  const { data: prior } = await adminEarly
-    .from("family_ping_batches")
-    .select("*")
-    .eq("idempotency_key", key)
-    .maybeSingle();
-  if (prior && prior.status === "completed") {
-    const summary = (prior.summary ?? {}) as Record<string, unknown>;
-    return {
-      ok: true,
-      batchId: String(prior.id),
-      inAppSent: Number(prior.in_app_sent ?? 0),
-      emailSent: Number(prior.email_sent ?? 0),
-      emailFailed: Number(prior.email_failed ?? 0),
-      skipped: Number(summary.skipped ?? 0),
-    };
-  }
-
-  try {
-    await assertPingRateLimit(sb, input.householdId, input.actorUserId);
-  } catch (e) {
-    const err = e as Error & { status?: number };
-    if (err.status === 429) {
-      await adminEarly.from("family_ping_batches").upsert(
-        {
-          household_id: input.householdId,
-          actor_user_id: input.actorUserId,
-          idempotency_key: `${key}:rate_limited:${Date.now()}`,
-          status: "rate_limited",
-          summary: { error: err.message },
-        },
-        { onConflict: "idempotency_key" },
-      );
-      return { ok: false, rateLimited: true, inAppSent: 0, emailSent: 0, emailFailed: 0, skipped: 0, error: err.message };
-    }
-    throw e;
-  }
 
   const preview = await buildNotifyPreview(sb, {
     householdId: input.householdId,
@@ -712,6 +655,61 @@ export async function sendFamilyNotify(
       error: "No eligible family recipients (invite members first)",
     };
   }
+
+  // Atomic DB claim after authz/preview: advisory lock + cooldown + hourly cap + idempotency.
+  const { data: claimRaw, error: claimErr } = await adminEarly.rpc("claim_family_ping_batch", {
+    p_household_id: input.householdId,
+    p_actor_user_id: input.actorUserId,
+    p_idempotency_key: key,
+    p_cooldown_seconds: FAMILY_PING_COOLDOWN_SECONDS,
+    p_max_per_hour: FAMILY_PING_MAX_PER_HOUR,
+  });
+  if (claimErr) throwFamilyHouseholdDbError(claimErr.message);
+  const claim = (claimRaw ?? {}) as {
+    status?: string;
+    batchId?: string;
+    inAppSent?: number;
+    emailSent?: number;
+    emailFailed?: number;
+    summary?: Record<string, unknown>;
+    error?: string;
+  };
+  if (claim.status === "duplicate") {
+    return {
+      ok: true,
+      batchId: claim.batchId ? String(claim.batchId) : undefined,
+      inAppSent: Number(claim.inAppSent ?? 0),
+      emailSent: Number(claim.emailSent ?? 0),
+      emailFailed: Number(claim.emailFailed ?? 0),
+      skipped: Number(claim.summary?.skipped ?? 0),
+    };
+  }
+  if (claim.status === "rate_limited") {
+    return {
+      ok: false,
+      rateLimited: true,
+      batchId: claim.batchId ? String(claim.batchId) : undefined,
+      inAppSent: 0,
+      emailSent: 0,
+      emailFailed: 0,
+      skipped: 0,
+      error: claim.error || "Rate limited",
+    };
+  }
+  if (claim.status === "in_progress") {
+    return {
+      ok: false,
+      inAppSent: 0,
+      emailSent: 0,
+      emailFailed: 0,
+      skipped: 0,
+      error: "Notify already in progress for this request",
+    };
+  }
+  if (claim.status !== "claimed" || !claim.batchId) {
+    throw Object.assign(new Error("Could not claim notify batch"), { status: 500 });
+  }
+  const claimedBatchId = String(claim.batchId);
 
   const admin = adminEarly;
 
@@ -825,10 +823,7 @@ export async function sendFamilyNotify(
 
   const { data: batch, error: bErr } = await admin
     .from("family_ping_batches")
-    .insert({
-      household_id: input.householdId,
-      actor_user_id: input.actorUserId,
-      idempotency_key: key,
+    .update({
       reminder_count: preview.reminders.length,
       recipient_count: preview.recipients.length,
       email_sent: emailSent,
@@ -843,19 +838,15 @@ export async function sendFamilyNotify(
         yellowWindowDays: preview.yellowWindowDays,
       },
     })
+    .eq("id", claimedBatchId)
+    .eq("idempotency_key", key)
     .select("*")
     .single();
-  if (bErr) {
-    // Unique violation = concurrent retry; treat as success idempotent
-    if (/duplicate|unique/i.test(bErr.message)) {
-      return { ok: true, inAppSent, emailSent, emailFailed, skipped, perRecipient };
-    }
-    throwFamilyHouseholdDbError(bErr.message);
-  }
+  if (bErr) throwFamilyHouseholdDbError(bErr.message);
 
   return {
     ok: emailFailed === 0 || inAppSent > 0,
-    batchId: batch ? String(batch.id) : undefined,
+    batchId: batch ? String(batch.id) : claimedBatchId,
     inAppSent,
     emailSent,
     emailFailed,

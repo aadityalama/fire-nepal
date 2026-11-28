@@ -40,8 +40,9 @@ Expect 9/9 pass covering unauthorized join, privilege escalation, invite replay,
 ## Production apply (after explicit approval)
 
 1. Open SQL Editor for `mnxxcewvgnohsavojdzu` (verify ref in URL).
-2. Paste **entire** `supabase/migrations/20261128120000_family_household_reminders.sql`.
-3. Run once.
+2. Paste and run **first**: `supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql`
+3. Paste and run **second**: `supabase/migrations/20261128120000_family_household_reminders.sql`
+4. Run once each (in that order).
 4. Verify:
 
 ```sql

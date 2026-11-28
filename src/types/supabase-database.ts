@@ -2499,6 +2499,16 @@ export type Database = {
         Args: { p_user_id: string };
         Returns: boolean;
       };
+      claim_family_ping_batch: {
+        Args: {
+          p_household_id: string;
+          p_actor_user_id: string;
+          p_idempotency_key: string;
+          p_cooldown_seconds?: number;
+          p_max_per_hour?: number;
+        };
+        Returns: Record<string, unknown>;
+      };
     };
     Enums: Record<string, never>;
   };

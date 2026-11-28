@@ -37,7 +37,7 @@ returns text
 language sql
 stable
 as $$
-  select coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), 'authenticated');
+  select nullif(current_setting('request.jwt.claim.role', true), '');
 $$;
 
 create table if not exists auth.users (
@@ -48,10 +48,38 @@ create table if not exists auth.users (
 create table if not exists public.user_profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   membership_plan text not null default 'free',
+  membership_start timestamptz,
   membership_expiry timestamptz,
   membership_suspended_at timestamptz,
-  membership_archived_at timestamptz
+  membership_archived_at timestamptz,
+  updated_at timestamptz not null default now()
 );
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  plan_type text not null default 'free' check (plan_type in ('free', 'premium', 'elite')),
+  membership_activated_at timestamptz,
+  expires_at timestamptz,
+  suspended_at timestamptz,
+  archived_at timestamptz,
+  last_active_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_profiles enable row level security;
+alter table public.profiles enable row level security;
+drop policy if exists user_profiles_self on public.user_profiles;
+create policy user_profiles_self on public.user_profiles for all
+  using (auth.uid() = id) with check (auth.uid() = id);
+drop policy if exists profiles_select_own on public.profiles;
+drop policy if exists profiles_insert_own on public.profiles;
+drop policy if exists profiles_update_own on public.profiles;
+create policy profiles_select_own on public.profiles for select using (auth.uid() = id);
+create policy profiles_insert_own on public.profiles for insert with check (auth.uid() = id);
+create policy profiles_update_own on public.profiles for update using (auth.uid() = id) with check (auth.uid() = id);
+grant select, insert, update on public.user_profiles to authenticated, service_role;
+grant select, insert, update on public.profiles to authenticated, service_role;
 
 create table if not exists public.scheduled_reminders (
   id uuid primary key default gen_random_uuid(),

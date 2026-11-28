@@ -146,7 +146,8 @@ create table if not exists public.family_ping_batches (
   email_sent integer not null default 0,
   email_failed integer not null default 0,
   in_app_sent integer not null default 0,
-  status text not null default 'completed' check (status in ('preview', 'completed', 'failed', 'rate_limited')),
+  status text not null default 'completed'
+    check (status in ('preview', 'claimed', 'completed', 'failed', 'rate_limited')),
   summary jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
@@ -865,6 +866,150 @@ drop policy if exists family_household_invitations_update on public.family_house
 drop policy if exists family_reminder_shares_insert on public.family_reminder_shares;
 drop policy if exists family_reminder_shares_update on public.family_reminder_shares;
 
+-- ---------------------------------------------------------------------------
+-- Atomic notify claim: advisory lock + cooldown + hourly cap + idempotency
+-- ---------------------------------------------------------------------------
+create or replace function public.claim_family_ping_batch(
+  p_household_id uuid,
+  p_actor_user_id uuid,
+  p_idempotency_key text,
+  p_cooldown_seconds integer default 900,
+  p_max_per_hour integer default 6
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_key text := left(trim(coalesce(p_idempotency_key, '')), 128);
+  v_existing public.family_ping_batches%rowtype;
+  v_last_at timestamptz;
+  v_hour_count integer;
+  v_remaining integer;
+  v_id uuid;
+  v_lock_key integer;
+begin
+  if p_household_id is null or p_actor_user_id is null then
+    raise exception 'household and actor required' using errcode = '22023';
+  end if;
+  if v_key is null or v_key = '' then
+    raise exception 'idempotencyKey required' using errcode = '22023';
+  end if;
+
+  -- Authenticated callers may only claim for themselves.
+  if auth.role() = 'authenticated' and auth.uid() is distinct from p_actor_user_id then
+    raise exception 'Cannot claim notify batch for another user' using errcode = '42501';
+  end if;
+  if auth.role() is distinct from 'service_role' and auth.role() is distinct from 'authenticated' then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+
+  -- Serialize concurrent claims per household+actor (namespaced advisory lock).
+  v_lock_key := hashtext(p_household_id::text || ':' || p_actor_user_id::text);
+  perform pg_advisory_xact_lock(911281200, v_lock_key);
+
+  select * into v_existing
+  from public.family_ping_batches b
+  where b.idempotency_key = v_key;
+
+  if found then
+    if v_existing.status = 'completed' then
+      return jsonb_build_object(
+        'status', 'duplicate',
+        'batchId', v_existing.id,
+        'inAppSent', v_existing.in_app_sent,
+        'emailSent', v_existing.email_sent,
+        'emailFailed', v_existing.email_failed,
+        'summary', coalesce(v_existing.summary, '{}'::jsonb)
+      );
+    end if;
+    if v_existing.status in ('claimed', 'preview') then
+      return jsonb_build_object('status', 'in_progress', 'batchId', v_existing.id);
+    end if;
+    if v_existing.status = 'rate_limited' then
+      return jsonb_build_object(
+        'status', 'rate_limited',
+        'batchId', v_existing.id,
+        'error', coalesce(v_existing.summary ->> 'error', 'Rate limited')
+      );
+    end if;
+  end if;
+
+  select b.created_at into v_last_at
+  from public.family_ping_batches b
+  where b.household_id = p_household_id
+    and b.actor_user_id = p_actor_user_id
+    and b.status = 'completed'
+    and b.created_at >= now() - make_interval(secs => greatest(p_cooldown_seconds, 0))
+  order by b.created_at desc
+  limit 1;
+
+  if v_last_at is not null then
+    v_remaining := greatest(
+      0,
+      p_cooldown_seconds - floor(extract(epoch from (now() - v_last_at)))::integer
+    );
+    insert into public.family_ping_batches (
+      household_id, actor_user_id, idempotency_key, status, summary
+    ) values (
+      p_household_id, p_actor_user_id, v_key, 'rate_limited',
+      jsonb_build_object('error', format('Please wait %ss before notifying family again', v_remaining), 'cooldown', v_remaining)
+    )
+    on conflict (idempotency_key) do nothing
+    returning id into v_id;
+    return jsonb_build_object(
+      'status', 'rate_limited',
+      'batchId', v_id,
+      'cooldown', v_remaining,
+      'error', format('Please wait %ss before notifying family again', v_remaining)
+    );
+  end if;
+
+  select count(*)::integer into v_hour_count
+  from public.family_ping_batches b
+  where b.household_id = p_household_id
+    and b.actor_user_id = p_actor_user_id
+    and b.status = 'completed'
+    and b.created_at >= now() - interval '1 hour';
+
+  if v_hour_count >= p_max_per_hour then
+    insert into public.family_ping_batches (
+      household_id, actor_user_id, idempotency_key, status, summary
+    ) values (
+      p_household_id, p_actor_user_id, v_key, 'rate_limited',
+      jsonb_build_object('error', 'Hourly family notify limit reached')
+    )
+    on conflict (idempotency_key) do nothing
+    returning id into v_id;
+    return jsonb_build_object(
+      'status', 'rate_limited',
+      'batchId', v_id,
+      'error', 'Hourly family notify limit reached'
+    );
+  end if;
+
+  insert into public.family_ping_batches (
+    household_id, actor_user_id, idempotency_key, status, summary
+  ) values (
+    p_household_id, p_actor_user_id, v_key, 'claimed', '{}'::jsonb
+  )
+  on conflict (idempotency_key) do nothing
+  returning id into v_id;
+
+  if v_id is null then
+    select * into v_existing from public.family_ping_batches where idempotency_key = v_key;
+    return jsonb_build_object('status', 'in_progress', 'batchId', v_existing.id);
+  end if;
+
+  return jsonb_build_object('status', 'claimed', 'batchId', v_id);
+end;
+$$;
+
+revoke all on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) from public;
+grant execute on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) to authenticated;
+grant execute on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) to service_role;
+
 comment on table public.family_reminder_shares is
   'Explicit opt-in share of a scheduled_reminders row to a household. shared_with_family alone does not grant access.';
 comment on table public.family_ping_batches is
@@ -873,5 +1018,7 @@ comment on function public.create_family_household(text) is
   'Creates household + owner membership atomically. Enforces active Elite entitlement from user_profiles.';
 comment on function public.accept_family_household_invitation(text) is
   'Atomically accepts a pending invite by token hash with FOR UPDATE; single-use consumption.';
+comment on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) is
+  'Atomically claims a notify batch with advisory lock, cooldown, hourly cap, and idempotency.';
 
 notify pgrst, 'reload schema';
