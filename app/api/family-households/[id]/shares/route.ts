@@ -8,6 +8,7 @@ import {
   revokeReminderShare,
   shareReminderWithHousehold,
 } from "@/lib/family-household/server";
+import { familyHouseholdApiError } from "@/lib/family-household/api-errors";
 
 function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
@@ -26,8 +27,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     const reminders = await listSharedRemindersForMember(sb, householdId, user.id, yellow);
     return NextResponse.json({ ok: true, reminders, membership });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }
 
@@ -58,8 +58,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     });
     return NextResponse.json({ ok: true, share });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }
 
@@ -75,7 +74,6 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
     await revokeReminderShare(sb, { userId: user.id, householdId, shareId });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }

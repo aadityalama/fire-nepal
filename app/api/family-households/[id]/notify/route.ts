@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { buildNotifyPreview, requireUser, sendFamilyNotify } from "@/lib/family-household/server";
+import { familyHouseholdApiError } from "@/lib/family-household/api-errors";
 
 function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
@@ -65,7 +66,6 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       error: result.error,
     });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }

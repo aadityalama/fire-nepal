@@ -28,7 +28,16 @@ import {
   sumUpcomingAmountsNpr,
   type ShareableReminderRow,
 } from "@/lib/family-household/yellow-window";
+import { throwFamilyHouseholdDbError } from "@/lib/family-household/db-errors";
 import type { Database } from "@/types/supabase-database";
+
+export {
+  FAMILY_SCHEMA_UNAVAILABLE_USER_MESSAGE,
+  familyHouseholdErrorStatus,
+  formatFamilyHouseholdDbError,
+  isFamilyHouseholdSchemaMissingError,
+  throwFamilyHouseholdDbError,
+} from "@/lib/family-household/db-errors";
 
 type Sb = SupabaseClient<Database>;
 
@@ -94,14 +103,6 @@ export async function requireUser(sb: Sb): Promise<{ id: string; email: string }
   return { id: data.user.id, email };
 }
 
-/** Map missing-table / schema-cache errors to an actionable message (never fake success). */
-export function formatFamilyHouseholdDbError(message: string): string {
-  if (/schema cache|does not exist|Could not find the table|relation .* does not exist/i.test(message)) {
-    return "Family household tables are not applied yet. Ask an admin to run migration 20261128120000_family_household_reminders.sql before creating households.";
-  }
-  return message;
-}
-
 export async function assertOwnerElite(sb: Sb, userId: string): Promise<void> {
   const membership = await getMembershipByUserId(sb, userId);
   const gate = ownerMayManageFamilyReminders(membership);
@@ -120,7 +121,7 @@ export async function getActiveMembership(
     .eq("user_id", userId)
     .eq("status", "active")
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   return data ? mapMember(data as never) : null;
 }
 
@@ -145,7 +146,7 @@ export async function createHousehold(sb: Sb, userId: string, name: string): Pro
     .insert({ name: trimmed, owner_user_id: userId })
     .select("*")
     .single();
-  if (error) throw Object.assign(new Error(formatFamilyHouseholdDbError(error.message)), { status: 500 });
+  if (error) throwFamilyHouseholdDbError(error.message);
 
   const { error: memErr } = await sb.from("family_household_members").insert({
     household_id: data.id,
@@ -157,7 +158,7 @@ export async function createHousehold(sb: Sb, userId: string, name: string): Pro
     can_ping: true,
     status: "active",
   });
-  if (memErr) throw new Error(memErr.message);
+  if (memErr) throwFamilyHouseholdDbError(memErr.message);
   return mapHousehold(data as never);
 }
 
@@ -167,11 +168,11 @@ export async function listHouseholdsForUser(sb: Sb, userId: string): Promise<Fam
     .select("household_id")
     .eq("user_id", userId)
     .eq("status", "active");
-  if (error) throw Object.assign(new Error(formatFamilyHouseholdDbError(error.message)), { status: 500 });
+  if (error) throwFamilyHouseholdDbError(error.message);
   const ids = (memberships ?? []).map((m) => String((m as { household_id: string }).household_id));
   if (!ids.length) return [];
   const { data, error: hErr } = await sb.from("family_households").select("*").in("id", ids);
-  if (hErr) throw new Error(hErr.message);
+  if (hErr) throwFamilyHouseholdDbError(hErr.message);
   return (data ?? []).map((r) => mapHousehold(r as never));
 }
 
@@ -182,7 +183,7 @@ export async function listMembers(sb: Sb, householdId: string): Promise<FamilyHo
     .eq("household_id", householdId)
     .eq("status", "active")
     .order("joined_at", { ascending: true });
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   return (data ?? []).map((r) => mapMember(r as never));
 }
 
@@ -212,7 +213,7 @@ export async function createInvitation(
     })
     .select("*")
     .single();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
 
   const acceptUrl = buildFamilyInviteAcceptUrl(raw, input.origin);
   let emailSent = false;
@@ -253,7 +254,7 @@ export async function acceptInvitation(
     .select("*")
     .eq("token_hash", hash)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   if (!invite) throw Object.assign(new Error("Invitation not found"), { status: 404 });
   if (invite.status !== "pending") {
     throw Object.assign(new Error(`Invitation is ${invite.status}`), { status: 409 });
@@ -292,7 +293,7 @@ export async function acceptInvitation(
           joined_at: new Date().toISOString(),
         })
         .eq("id", existing.id);
-      if (reErr) throw new Error(reErr.message);
+      if (reErr) throwFamilyHouseholdDbError(reErr.message);
     }
   } else {
     const { error: insErr } = await admin.from("family_household_members").insert({
@@ -305,7 +306,7 @@ export async function acceptInvitation(
       can_ping: false,
       status: "active",
     });
-    if (insErr) throw new Error(insErr.message);
+    if (insErr) throwFamilyHouseholdDbError(insErr.message);
   }
 
   const { error: upErr } = await admin
@@ -318,7 +319,7 @@ export async function acceptInvitation(
     })
     .eq("id", invite.id)
     .eq("status", "pending");
-  if (upErr) throw new Error(upErr.message);
+  if (upErr) throwFamilyHouseholdDbError(upErr.message);
 
   void userClient;
   return { householdId };
@@ -332,7 +333,7 @@ export async function revokeInvitation(sb: Sb, householdId: string, inviteId: st
     .eq("id", inviteId)
     .eq("household_id", householdId)
     .eq("status", "pending");
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
 }
 
 export async function removeMember(sb: Sb, householdId: string, memberId: string, ownerUserId: string) {
@@ -343,7 +344,7 @@ export async function removeMember(sb: Sb, householdId: string, memberId: string
     .eq("id", memberId)
     .eq("household_id", householdId)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   if (!member) throw Object.assign(new Error("Member not found"), { status: 404 });
   if (member.role === "owner" || member.user_id === ownerUserId) {
     throw Object.assign(new Error("Cannot remove the household owner"), { status: 400 });
@@ -352,7 +353,7 @@ export async function removeMember(sb: Sb, householdId: string, memberId: string
     .from("family_household_members")
     .update({ status: "removed", removed_at: new Date().toISOString() })
     .eq("id", memberId);
-  if (upErr) throw new Error(upErr.message);
+  if (upErr) throwFamilyHouseholdDbError(upErr.message);
 }
 
 export async function leaveHousehold(sb: Sb, householdId: string, userId: string) {
@@ -367,12 +368,12 @@ export async function leaveHousehold(sb: Sb, householdId: string, userId: string
     .from("family_household_members")
     .update({ status: "removed", removed_at: new Date().toISOString() })
     .eq("id", membership.id);
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
 }
 
 async function requireOwnedHousehold(sb: Sb, householdId: string, ownerUserId: string): Promise<FamilyHousehold> {
   const { data, error } = await sb.from("family_households").select("*").eq("id", householdId).maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   if (!data) throw Object.assign(new Error("Household not found"), { status: 404 });
   if (String(data.owner_user_id) !== ownerUserId) {
     throw Object.assign(new Error("Only the household owner can perform this action"), { status: 403 });
@@ -400,7 +401,7 @@ export async function shareReminderWithHousehold(
     .eq("id", input.reminderId)
     .eq("user_id", input.userId)
     .maybeSingle();
-  if (rErr) throw new Error(rErr.message);
+  if (rErr) throwFamilyHouseholdDbError(rErr.message);
   if (!reminder) throw Object.assign(new Error("Reminder not found"), { status: 404 });
 
   const { data: existing } = await sb
@@ -424,7 +425,7 @@ export async function shareReminderWithHousehold(
       .eq("id", existing.id)
       .select("*")
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throwFamilyHouseholdDbError(error.message);
 
     await sb
       .from("scheduled_reminders")
@@ -447,7 +448,7 @@ export async function shareReminderWithHousehold(
     })
     .select("*")
     .single();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
 
   await sb
     .from("scheduled_reminders")
@@ -469,14 +470,14 @@ export async function revokeReminderShare(
     .eq("id", input.shareId)
     .eq("household_id", input.householdId)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   if (!share) throw Object.assign(new Error("Share not found"), { status: 404 });
 
   const { error: upErr } = await sb
     .from("family_reminder_shares")
     .update({ revoked_at: new Date().toISOString() })
     .eq("id", input.shareId);
-  if (upErr) throw new Error(upErr.message);
+  if (upErr) throwFamilyHouseholdDbError(upErr.message);
 
   const { count } = await sb
     .from("family_reminder_shares")
@@ -498,7 +499,7 @@ async function loadShareableRows(sb: Sb, householdId: string): Promise<Shareable
     .select("*")
     .eq("household_id", householdId)
     .is("revoked_at", null);
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   if (!shares?.length) return [];
 
   const reminderIds = shares.map((s) => String((s as { reminder_id: string }).reminder_id));
@@ -507,7 +508,7 @@ async function loadShareableRows(sb: Sb, householdId: string): Promise<Shareable
     .select("*")
     .in("id", reminderIds)
     .eq("is_completed", false);
-  if (rErr) throw new Error(rErr.message);
+  if (rErr) throwFamilyHouseholdDbError(rErr.message);
 
   const byId = new Map((reminders ?? []).map((r) => [String((r as { id: string }).id), r as Record<string, unknown>]));
   const out: ShareableReminderRow[] = [];
@@ -619,7 +620,7 @@ export async function buildNotifyPreview(
     .select("*")
     .eq("id", input.householdId)
     .single();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
 
   const members = await listMembers(sb, input.householdId);
   const admin = createSupabaseServiceRoleClient();
@@ -897,7 +898,7 @@ export async function sendFamilyNotify(
     if (/duplicate|unique/i.test(bErr.message)) {
       return { ok: true, inAppSent, emailSent, emailFailed, skipped, perRecipient };
     }
-    throw new Error(bErr.message);
+    throwFamilyHouseholdDbError(bErr.message);
   }
 
   return {
@@ -941,7 +942,7 @@ export async function markSharedReminderPaid(
     .select("*")
     .eq("id", input.reminderId)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throwFamilyHouseholdDbError(error.message);
   if (!rem) throw Object.assign(new Error("Reminder not found"), { status: 404 });
 
   const rf = String(rem.repeat_frequency);
@@ -950,7 +951,7 @@ export async function markSharedReminderPaid(
       .from("scheduled_reminders")
       .update({ is_completed: true, updated_at: new Date().toISOString() })
       .eq("id", input.reminderId);
-    if (upErr) throw new Error(upErr.message);
+    if (upErr) throwFamilyHouseholdDbError(upErr.message);
     return { dueDate: String(rem.due_date), completed: true };
   }
 
@@ -960,6 +961,6 @@ export async function markSharedReminderPaid(
     .from("scheduled_reminders")
     .update({ due_date: nextDue, updated_at: new Date().toISOString() })
     .eq("id", input.reminderId);
-  if (upErr) throw new Error(upErr.message);
+  if (upErr) throwFamilyHouseholdDbError(upErr.message);
   return { dueDate: nextDue, completed: false };
 }

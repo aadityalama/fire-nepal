@@ -8,6 +8,12 @@ import test from "node:test";
 import { familyReminderEliteOwnerRequired, ownerMayManageFamilyReminders, normalizeInviteEmail, isValidInviteEmail } from "../src/lib/family-household/policy.ts";
 import { hashInviteToken, generateInviteToken } from "../src/lib/family-household/tokens.ts";
 import { filterRemindersForFamilyPing, sumUpcomingAmountsNpr } from "../src/lib/family-household/yellow-window.ts";
+import {
+  FAMILY_SCHEMA_UNAVAILABLE_USER_MESSAGE,
+  familyHouseholdErrorStatus,
+  formatFamilyHouseholdDbError,
+  isFamilyHouseholdSchemaMissingError,
+} from "../src/lib/family-household/db-errors.ts";
 
 test("invite email normalization and validation", () => {
   assert.equal(normalizeInviteEmail("  A@B.Com "), "a@b.com");
@@ -112,4 +118,30 @@ test("family ping filter includes overdue + yellow window and excludes far-futur
     ["r1", "r2"],
   );
   assert.equal(sumUpcomingAmountsNpr(filtered), 35000);
+});
+
+test("schema-missing errors stay user-friendly and hide migration filenames", () => {
+  const raw =
+    'Could not find the table \'public.family_households\' in the schema cache';
+  assert.equal(isFamilyHouseholdSchemaMissingError(raw), true);
+  const prev = console.error;
+  const logs = [];
+  console.error = (...args) => {
+    logs.push(args.map(String).join(" "));
+  };
+  try {
+    const msg = formatFamilyHouseholdDbError(raw);
+    assert.equal(msg, FAMILY_SCHEMA_UNAVAILABLE_USER_MESSAGE);
+    assert.equal(msg.includes("20261128120000"), false);
+    assert.equal(msg.toLowerCase().includes("migration"), false);
+    assert.ok(logs.some((line) => line.includes("20261128120000_family_household_reminders.sql")));
+    assert.equal(familyHouseholdErrorStatus(new Error(msg)), 503);
+  } finally {
+    console.error = prev;
+  }
+});
+
+test("non-schema DB errors pass through unchanged", () => {
+  assert.equal(formatFamilyHouseholdDbError("duplicate key value"), "duplicate key value");
+  assert.equal(familyHouseholdErrorStatus(Object.assign(new Error("Nope"), { status: 403 })), 403);
 });

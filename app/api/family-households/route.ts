@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createHousehold, listHouseholdsForUser, requireUser } from "@/lib/family-household/server";
+import { familyHouseholdApiError } from "@/lib/family-household/api-errors";
 
 function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
@@ -15,8 +16,7 @@ export async function GET() {
     const households = await listHouseholdsForUser(sb, user.id);
     return NextResponse.json({ ok: true, households });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }
 
@@ -37,7 +37,6 @@ export async function POST(request: Request) {
     const household = await createHousehold(sb, user.id, name);
     return NextResponse.json({ ok: true, household });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }

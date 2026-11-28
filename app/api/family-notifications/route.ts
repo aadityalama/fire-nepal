@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { requireUser } from "@/lib/family-household/server";
+import {
+  formatFamilyHouseholdDbError,
+  isFamilyHouseholdSchemaMissingError,
+} from "@/lib/family-household/db-errors";
+import { familyHouseholdApiError } from "@/lib/family-household/api-errors";
 
 function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
@@ -18,7 +23,10 @@ export async function GET() {
       .eq("recipient_user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(50);
-    if (error) return bad(error.message, 500);
+    if (error) {
+      const msg = formatFamilyHouseholdDbError(error.message);
+      return bad(msg, isFamilyHouseholdSchemaMissingError(error.message) ? 503 : 500);
+    }
     return NextResponse.json({
       ok: true,
       notifications: (data ?? []).map((n) => ({
@@ -33,8 +41,7 @@ export async function GET() {
       })),
     });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }
 
@@ -59,10 +66,12 @@ export async function PATCH(request: Request) {
       .update({ read_at: new Date().toISOString() })
       .eq("id", id)
       .eq("recipient_user_id", user.id);
-    if (error) return bad(error.message, 500);
+    if (error) {
+      const msg = formatFamilyHouseholdDbError(error.message);
+      return bad(msg, isFamilyHouseholdSchemaMissingError(error.message) ? 503 : 500);
+    }
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }

@@ -171,6 +171,26 @@ $$;
 
 revoke all on function public.is_active_family_household_member(uuid, uuid) from public;
 grant execute on function public.is_active_family_household_member(uuid, uuid) to authenticated;
+grant execute on function public.is_active_family_household_member(uuid, uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Table grants (RLS still enforces row access for authenticated)
+-- ---------------------------------------------------------------------------
+grant select, insert, update, delete on table public.family_households to authenticated;
+grant select, insert, update, delete on table public.family_household_members to authenticated;
+grant select, insert, update, delete on table public.family_household_invitations to authenticated;
+grant select, insert, update, delete on table public.family_reminder_shares to authenticated;
+grant select, update on table public.family_notifications to authenticated;
+grant select on table public.family_notification_deliveries to authenticated;
+grant select on table public.family_ping_batches to authenticated;
+
+grant all on table public.family_households to service_role;
+grant all on table public.family_household_members to service_role;
+grant all on table public.family_household_invitations to service_role;
+grant all on table public.family_reminder_shares to service_role;
+grant all on table public.family_notifications to service_role;
+grant all on table public.family_notification_deliveries to service_role;
+grant all on table public.family_ping_batches to service_role;
 
 -- ---------------------------------------------------------------------------
 -- RLS
@@ -307,3 +327,6 @@ comment on table public.family_reminder_shares is
   'Explicit opt-in share of a scheduled_reminders row to a household. shared_with_family alone does not grant access.';
 comment on table public.family_ping_batches is
   'Manual Notify Family Members batches with idempotency and delivery summary.';
+
+-- Refresh PostgREST schema cache so new tables are visible immediately.
+notify pgrst, 'reload schema';

@@ -7,6 +7,11 @@ import {
   listMembers,
   requireUser,
 } from "@/lib/family-household/server";
+import {
+  formatFamilyHouseholdDbError,
+  isFamilyHouseholdSchemaMissingError,
+} from "@/lib/family-household/db-errors";
+import { familyHouseholdApiError } from "@/lib/family-household/api-errors";
 
 function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
@@ -21,7 +26,10 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
     const membership = await getActiveMembership(sb, id, user.id);
     if (!membership) return bad("Not a household member", 403);
     const { data: household, error } = await sb.from("family_households").select("*").eq("id", id).single();
-    if (error) return bad(error.message, 500);
+    if (error) {
+      const msg = formatFamilyHouseholdDbError(error.message);
+      return bad(msg, isFamilyHouseholdSchemaMissingError(error.message) ? 503 : 500);
+    }
     const members = await listMembers(sb, id);
     const { data: invites } = await sb
       .from("family_household_invitations")
@@ -53,8 +61,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
       })),
     });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }
 
@@ -67,7 +74,6 @@ export async function DELETE(_request: Request, ctx: { params: Promise<{ id: str
     await leaveHousehold(sb, id, user.id);
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const err = e as Error & { status?: number };
-    return bad(err.message || "Server error", err.status ?? 500);
+    return familyHouseholdApiError(e);
   }
 }
