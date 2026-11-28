@@ -31,20 +31,20 @@ export function BottomSummaryStrip() {
         {items.map((it) => (
           <div
             key={it.label}
-            className="flex min-h-[4.25rem] min-w-0 flex-col justify-center rounded-lg border border-white/[0.07] bg-gradient-to-b from-white/[0.06] to-white/[0.02] px-2 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition motion-safe:duration-300 motion-safe:ease-out hover:border-emerald-400/25 hover:shadow-[0_0_24px_-14px_rgba(52,211,153,0.18)] motion-safe:hover:-translate-y-px sm:min-h-[4.5rem] sm:rounded-xl sm:px-2.5 sm:py-2 lg:min-h-0 lg:rounded-lg lg:px-2 lg:py-1.5"
+            className="flex min-h-[4.5rem] min-w-0 flex-col justify-center rounded-lg border border-white/[0.07] bg-gradient-to-b from-white/[0.06] to-white/[0.02] px-2 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition motion-safe:duration-300 motion-safe:ease-out hover:border-emerald-400/25 hover:shadow-[0_0_24px_-14px_rgba(52,211,153,0.18)] motion-safe:hover:-translate-y-px sm:min-h-[4.75rem] sm:rounded-xl sm:px-2.5 sm:py-2 lg:min-h-0 lg:rounded-lg lg:px-2 lg:py-1.5"
           >
-            <p className="truncate text-[8px] font-bold uppercase tracking-[0.12em] text-zinc-500 sm:text-[9px] sm:tracking-[0.14em]">{it.label}</p>
+            <p className="text-[11px] font-semibold uppercase leading-snug tracking-[0.06em] text-zinc-400 sm:text-[12px]">{it.label}</p>
             <p
-              className={`mt-0.5 truncate text-[11px] font-bold leading-tight tracking-tight tabular-nums sm:text-xs ${
+              className={`mt-0.5 text-[12px] font-bold leading-tight tracking-tight tabular-nums min-[375px]:text-[13px] sm:text-[14px] ${
                 it.accent === "rose" ? "text-rose-300" : "text-white"
               }`}
             >
-              {it.value}
-              {it.hint ? <span className="text-[8px] font-semibold text-zinc-500 sm:text-[9px]"> {it.hint}</span> : null}
+              <span className="inline-block max-w-full whitespace-nowrap">{it.value}</span>
+              {it.hint ? <span className="text-[11px] font-medium text-zinc-400 sm:text-[12px]"> {it.hint}</span> : null}
             </p>
             {it.good ? (
-              <p className="mt-0.5 inline-flex items-center gap-0.5 text-[8px] font-semibold text-emerald-400/95 sm:text-[9px]">
-                <TrendingUp className="h-2 w-2 shrink-0 sm:h-2.5 sm:w-2.5" strokeWidth={2.25} />
+              <p className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-400/95 sm:text-[12px]">
+                <TrendingUp className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" strokeWidth={2.25} />
                 On track
               </p>
             ) : null}

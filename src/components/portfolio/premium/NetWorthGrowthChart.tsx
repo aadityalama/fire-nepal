@@ -64,7 +64,7 @@ function MilestoneCallout({ points }: { points: NetWorthPoint[] }) {
       {tagged.slice(-2).map((p) => (
         <span
           key={p.label + (p.milestone ?? "")}
-          className="inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-500/[0.08] px-3 py-1.5 text-[11px] font-medium tracking-tight text-emerald-100/95 shadow-[0_0_24px_-12px_rgba(52,211,153,0.2)] ring-1 ring-white/[0.05] transition-shadow duration-500 hover:shadow-[0_0_32px_-10px_rgba(52,211,153,0.28)]"
+          className="inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-500/[0.08] px-3 py-1.5 text-[13px] font-medium tracking-tight text-emerald-100/95 shadow-[0_0_24px_-12px_rgba(52,211,153,0.2)] ring-1 ring-white/[0.05] transition-shadow duration-500 hover:shadow-[0_0_32px_-10px_rgba(52,211,153,0.28)]"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)]" />
           {p.milestone}
@@ -93,9 +93,9 @@ function NetWorthTooltip({
   if (!row) return null;
   return (
     <div className="rounded-[16px] border border-white/[0.08] bg-[#0B1623]/95 px-4 py-3 shadow-[0_18px_42px_-24px_rgba(0,0,0,0.85)] backdrop-blur-md">
-      <p className="text-[10px] font-black uppercase tracking-wider text-white/65">{label != null ? String(label) : ""}</p>
-      <p className="mt-1 text-sm font-black text-white">{formatNpr(row.nw)}</p>
-      {row.milestone ? <p className="mt-1 text-[11px] font-medium text-[#38F2A0]">{row.milestone}</p> : null}
+      <p className="text-[12px] font-bold uppercase tracking-[0.08em] text-white/75">{label != null ? String(label) : ""}</p>
+      <p className="mt-1 text-[15px] font-extrabold tabular-nums text-white sm:text-base">{formatNpr(row.nw)}</p>
+      {row.milestone ? <p className="mt-1 text-[13px] font-medium text-[#38F2A0]">{row.milestone}</p> : null}
     </div>
   );
 }
@@ -134,15 +134,15 @@ export function NetWorthGrowthChart() {
   return (
     <PremiumGlassCard className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col p-4 xl:p-5">
       <div className="relative z-10 flex flex-col gap-3 border-b border-white/[0.08] pb-4 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="text-xs font-bold uppercase leading-snug tracking-wider text-white/65">Net worth growth</p>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-[13px] font-bold uppercase leading-snug tracking-[0.08em] text-white/75 sm:text-[14px]">Net worth growth</p>
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0">
-            <p className="min-w-0 whitespace-normal break-normal text-xl font-bold tabular-nums tracking-tight text-white [overflow-wrap:normal] [word-break:normal] sm:text-2xl">
+            <p className="min-w-0 whitespace-normal break-normal text-[1.5rem] font-extrabold tabular-nums tracking-tight text-white [overflow-wrap:normal] [word-break:normal] sm:text-[1.75rem]">
               {formatNpr(hydrated ? totals.netWorthNpr : 0)}
             </p>
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#A7B4C4]">Primary</span>
+            <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#B8C4D4]">Primary</span>
           </div>
-          <p className="max-w-lg text-[11px] font-medium leading-snug text-[#A7B4C4] line-clamp-2">
+          <p className="max-w-lg text-[13px] font-medium leading-relaxed text-[#B8C4D4] line-clamp-2 sm:text-[14px]">
             {isEmptyHistory
               ? "Log snapshots as you update your portfolio — the curve appears automatically."
               : "Trajectory from saved net worth history."}
@@ -154,10 +154,10 @@ export function NetWorthGrowthChart() {
               key={t.id}
               type="button"
               onClick={() => setRange(t.id)}
-              className={`min-h-[32px] flex-1 rounded-md px-2 py-1 text-[9px] font-semibold transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] sm:min-h-0 sm:flex-none sm:rounded-md sm:px-2.5 sm:py-1 sm:text-[10px] ${
+              className={`min-h-[34px] flex-1 rounded-md px-2.5 py-1.5 text-[12px] font-semibold transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] sm:min-h-0 sm:flex-none sm:rounded-md sm:px-3 sm:py-1.5 sm:text-[13px] ${
                 range === t.id
                   ? "bg-white/[0.1] text-white ring-1 ring-white/[0.08]"
-                  : "text-[#A7B4C4] hover:bg-white/[0.05] hover:text-white"
+                  : "text-[#B8C4D4] hover:bg-white/[0.05] hover:text-white"
               }`}
             >
               {t.label}
@@ -181,7 +181,7 @@ export function NetWorthGrowthChart() {
               data={data}
               margin={
                 compact
-                  ? { top: 12, right: 4, left: -12, bottom: 4 }
+                  ? { top: 12, right: 4, left: 2, bottom: 4 }
                   : { top: 22, right: 12, left: 0, bottom: 14 }
               }
             >
@@ -203,7 +203,7 @@ export function NetWorthGrowthChart() {
 
               <XAxis
                 dataKey="label"
-                tick={{ fill: "#A7B4C4", fontSize: compact ? 9 : 11, fontWeight: 700 }}
+                tick={{ fill: "#B8C4D4", fontSize: compact ? 11 : 12, fontWeight: 600 }}
                 tickLine={false}
                 axisLine={false}
                 tickMargin={compact ? 8 : 14}
@@ -213,10 +213,10 @@ export function NetWorthGrowthChart() {
               <YAxis
                 domain={yDomain as [number, number]}
                 tickFormatter={(v) => `${(v / 1_000_000).toFixed(1)}M`}
-                tick={{ fill: "#A7B4C4", fontSize: compact ? 9 : 11, fontWeight: 700 }}
+                tick={{ fill: "#B8C4D4", fontSize: compact ? 11 : 12, fontWeight: 600 }}
                 axisLine={false}
                 tickLine={false}
-                width={compact ? 40 : 56}
+                width={compact ? 52 : 58}
                 tickMargin={compact ? 4 : 8}
               />
 

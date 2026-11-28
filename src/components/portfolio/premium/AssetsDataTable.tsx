@@ -181,18 +181,18 @@ export function AssetsDataTable() {
   return (
     <PremiumGlassCard className="w-full min-w-0 max-w-none p-3 sm:p-4 xl:p-3">
       <div className="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
-        <div className="min-w-0 space-y-0.5">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-500 sm:text-[11px]">My portfolio</p>
-          <p className="text-[10px] font-medium text-zinc-400/95 sm:text-xs">Live view from your workspace rows</p>
+        <div className="min-w-0 space-y-1">
+          <p className="text-[13px] font-bold uppercase tracking-[0.08em] text-zinc-300 sm:text-[14px]">My portfolio</p>
+          <p className="text-[13px] font-medium text-zinc-400 sm:text-[14px]">Live view from your workspace rows</p>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
           <div className="relative min-w-0 flex-1 sm:max-w-md sm:min-w-[180px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 sm:left-3" strokeWidth={2} />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400 sm:left-3" strokeWidth={2} />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Search assets…"
-              className="min-h-[44px] w-full rounded-lg border border-white/[0.1] bg-black/45 py-2 pl-9 pr-2.5 text-[11px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] outline-none backdrop-blur-md transition-all duration-500 placeholder:text-zinc-600 focus:border-emerald-400/40 focus:shadow-[0_0_32px_-14px_rgba(52,211,153,0.18)] focus:ring-2 focus:ring-emerald-500/25 sm:rounded-xl sm:py-2.5 sm:pl-10 sm:pr-3 sm:text-xs"
+              className="min-h-[44px] w-full rounded-lg border border-white/[0.1] bg-black/45 py-2 pl-9 pr-2.5 text-[14px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] outline-none backdrop-blur-md transition-all duration-500 placeholder:text-zinc-500 focus:border-emerald-400/40 focus:shadow-[0_0_32px_-14px_rgba(52,211,153,0.18)] focus:ring-2 focus:ring-emerald-500/25 sm:rounded-xl sm:py-2.5 sm:pl-10 sm:pr-3 sm:text-[15px]"
             />
           </div>
           <button
@@ -200,20 +200,20 @@ export function AssetsDataTable() {
             className="inline-flex h-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.05] text-zinc-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-md transition-all duration-500 hover:border-emerald-400/35 hover:bg-emerald-500/[0.08] hover:text-white hover:shadow-[0_0_28px_-12px_rgba(52,211,153,0.2)] sm:rounded-xl"
             aria-label="Export"
           >
-            <Download className="h-3.5 w-3.5" strokeWidth={2} />
+            <Download className="h-4 w-4" strokeWidth={2} />
           </button>
         </div>
       </div>
 
       {allRows.length === 0 ? (
         <div className="relative z-10 mt-6 rounded-xl border border-white/[0.08] bg-black/25 px-4 py-10 text-center">
-          <p className="text-base font-black text-white">Add Your First Asset</p>
-          <p className="mt-2 text-sm font-medium text-zinc-400">
+          <p className="text-base font-extrabold text-white sm:text-lg">Add Your First Asset</p>
+          <p className="mt-2 text-[14px] font-medium leading-relaxed text-zinc-400 sm:text-[15px]">
             Use Banking, Investments, Gold, or Real Estate modules — this table lists everything you enter there.
           </p>
           <Link
             href="/portfolio/banking"
-            className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-400 px-5 py-2.5 text-xs font-black text-emerald-950 shadow-lg transition hover:-translate-y-0.5"
+            className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-400 px-5 py-2.5 text-[15px] font-semibold text-emerald-950 shadow-lg transition hover:-translate-y-0.5"
           >
             Open banking workspace
           </Link>
@@ -232,9 +232,9 @@ export function AssetsDataTable() {
                   className="rounded-xl border border-white/[0.08] bg-black/25 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] ring-1 ring-white/[0.04] backdrop-blur-sm transition motion-safe:duration-300 motion-safe:ease-out motion-safe:hover:border-emerald-400/20"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold text-white">{r.name}</p>
-                      <p className="mt-0.5 text-[11px] font-medium text-zinc-400">
+                    <div className="min-w-0 flex-1 pr-1">
+                      <p className="break-words text-[17px] font-bold leading-snug text-white sm:text-[18px]">{r.name}</p>
+                      <p className="mt-1 text-[13px] font-medium text-zinc-400">
                         {r.type} · {r.category}
                       </p>
                     </div>
@@ -246,26 +246,26 @@ export function AssetsDataTable() {
                       <Pencil className="h-4 w-4" strokeWidth={2} />
                     </Link>
                   </div>
-                  <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] sm:grid-cols-3">
-                    <div>
-                      <dt className="font-semibold uppercase tracking-wide text-zinc-500">Purchase</dt>
-                      <dd className="mt-0.5 font-semibold tabular-nums text-zinc-200">{formatNpr(r.purchaseNpr)}</dd>
+                  <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2.5 text-[13px] sm:grid-cols-3 sm:text-[14px]">
+                    <div className="min-w-0">
+                      <dt className="text-[12px] font-semibold uppercase tracking-[0.06em] text-zinc-400">Purchase</dt>
+                      <dd className="mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums text-zinc-100 min-[375px]:text-[13px] sm:text-[14px]">{formatNpr(r.purchaseNpr)}</dd>
                     </div>
-                    <div>
-                      <dt className="font-semibold uppercase tracking-wide text-zinc-500">Current</dt>
-                      <dd className="mt-0.5 font-bold tabular-nums text-white">{formatNpr(r.currentNpr)}</dd>
+                    <div className="min-w-0">
+                      <dt className="text-[12px] font-semibold uppercase tracking-[0.06em] text-zinc-400">Current</dt>
+                      <dd className="mt-0.5 whitespace-nowrap text-[12px] font-extrabold tabular-nums text-white min-[375px]:text-[13px] sm:text-[14px]">{formatNpr(r.currentNpr)}</dd>
                     </div>
-                    <div>
-                      <dt className="font-semibold uppercase tracking-wide text-zinc-500">CAGR</dt>
-                      <dd className={`mt-0.5 font-bold tabular-nums ${r.cagrPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{formatPct(r.cagrPct)}</dd>
+                    <div className="min-w-0">
+                      <dt className="text-[12px] font-semibold uppercase tracking-[0.06em] text-zinc-400">CAGR</dt>
+                      <dd className={`mt-0.5 whitespace-nowrap text-[14px] font-bold tabular-nums sm:text-[15px] ${r.cagrPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{formatPct(r.cagrPct)}</dd>
                     </div>
-                    <div>
-                      <dt className="font-semibold uppercase tracking-wide text-zinc-500">P/L</dt>
-                      <dd className={`mt-0.5 font-bold tabular-nums ${plPos ? "text-emerald-400" : "text-rose-400"}`}>{formatNpr(pl)}</dd>
+                    <div className="min-w-0">
+                      <dt className="text-[12px] font-semibold uppercase tracking-[0.06em] text-zinc-400">P/L</dt>
+                      <dd className={`mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums min-[375px]:text-[13px] sm:text-[14px] ${plPos ? "text-emerald-400" : "text-rose-400"}`}>{formatNpr(pl)}</dd>
                     </div>
-                    <div className="col-span-2 sm:col-span-1">
-                      <dt className="font-semibold uppercase tracking-wide text-zinc-500">Alloc %</dt>
-                      <dd className="mt-0.5 font-bold tabular-nums text-zinc-200">{r.allocationPct.toFixed(1)}%</dd>
+                    <div className="col-span-2 min-w-0 sm:col-span-1">
+                      <dt className="text-[12px] font-semibold uppercase tracking-[0.06em] text-zinc-400">Alloc %</dt>
+                      <dd className="mt-0.5 whitespace-nowrap text-[14px] font-bold tabular-nums text-zinc-100 sm:text-[15px]">{r.allocationPct.toFixed(1)}%</dd>
                     </div>
                   </dl>
                 </li>
@@ -274,18 +274,18 @@ export function AssetsDataTable() {
           </ul>
 
           <div className="relative z-10 mt-3 hidden w-full overflow-x-auto rounded-lg border border-white/[0.08] bg-black/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] ring-1 ring-white/[0.04] backdrop-blur-sm sm:mt-4 sm:rounded-xl lg:block lg:max-h-[min(36vh,280px)] lg:overflow-y-auto xl:max-h-[min(32vh,260px)]">
-            <table className="w-full min-w-[720px] border-collapse text-left text-[11px] sm:min-w-[780px] sm:text-xs">
+            <table className="w-full min-w-[720px] border-collapse text-left text-[13px] sm:min-w-[780px] sm:text-[14px]">
               <thead>
-                <tr className="sticky top-0 z-10 border-b border-white/[0.08] bg-zinc-950/90 text-[9px] font-semibold uppercase tracking-[0.1em] text-zinc-400 backdrop-blur-md sm:text-[10px] lg:bg-zinc-950/95">
-                  <th className="px-2 py-2 sm:px-2.5">Asset</th>
-                  <th className="px-2 py-2 sm:px-2.5">Type</th>
-                  <th className="px-2 py-2 sm:px-2.5">Category</th>
-                  <th className="px-2 py-2 text-right sm:px-2.5">Purchase</th>
-                  <th className="px-2 py-2 text-right sm:px-2.5">Current</th>
-                  <th className="px-2 py-2 text-right sm:px-2.5">CAGR</th>
-                  <th className="px-2 py-2 text-right sm:px-2.5">P/L</th>
-                  <th className="px-2 py-2 text-right sm:px-2.5">Alloc %</th>
-                  <th className="px-2 py-2 text-right sm:px-2.5">Actions</th>
+                <tr className="sticky top-0 z-10 border-b border-white/[0.08] bg-zinc-950/90 text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-400 backdrop-blur-md sm:text-[12px] lg:bg-zinc-950/95">
+                  <th className="px-2 py-2.5 sm:px-2.5">Asset</th>
+                  <th className="px-2 py-2.5 sm:px-2.5">Type</th>
+                  <th className="px-2 py-2.5 sm:px-2.5">Category</th>
+                  <th className="px-2 py-2.5 text-right sm:px-2.5">Purchase</th>
+                  <th className="px-2 py-2.5 text-right sm:px-2.5">Current</th>
+                  <th className="px-2 py-2.5 text-right sm:px-2.5">CAGR</th>
+                  <th className="px-2 py-2.5 text-right sm:px-2.5">P/L</th>
+                  <th className="px-2 py-2.5 text-right sm:px-2.5">Alloc %</th>
+                  <th className="px-2 py-2.5 text-right sm:px-2.5">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -295,27 +295,27 @@ export function AssetsDataTable() {
                   return (
                     <tr
                       key={r.id}
-                      className="border-b border-white/[0.05] text-[10px] font-medium text-zinc-300 transition-colors duration-500 ease-out last:border-0 hover:bg-emerald-500/[0.07] sm:text-[11px]"
+                      className="border-b border-white/[0.05] text-[13px] font-medium text-zinc-300 transition-colors duration-500 ease-out last:border-0 hover:bg-emerald-500/[0.07] sm:text-[14px]"
                     >
-                      <td className="px-2 py-2 font-semibold text-white sm:px-2.5">{r.name}</td>
-                      <td className="px-2 py-2 sm:px-2.5">{r.type}</td>
-                      <td className="px-2 py-2 text-zinc-400 sm:px-2.5">{r.category}</td>
-                      <td className="px-2 py-2 text-right tabular-nums sm:px-2.5">{formatNpr(r.purchaseNpr)}</td>
-                      <td className="px-2 py-2 text-right tabular-nums text-white sm:px-2.5">{formatNpr(r.currentNpr)}</td>
-                      <td className={`px-2 py-2 text-right tabular-nums sm:px-2.5 ${r.cagrPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                      <td className="max-w-[14rem] break-words px-2 py-2.5 text-[15px] font-bold leading-snug text-white sm:px-2.5 sm:text-[16px]">{r.name}</td>
+                      <td className="px-2 py-2.5 sm:px-2.5">{r.type}</td>
+                      <td className="px-2 py-2.5 text-zinc-400 sm:px-2.5">{r.category}</td>
+                      <td className="px-2 py-2.5 text-right font-semibold tabular-nums sm:px-2.5">{formatNpr(r.purchaseNpr)}</td>
+                      <td className="px-2 py-2.5 text-right font-bold tabular-nums text-white sm:px-2.5">{formatNpr(r.currentNpr)}</td>
+                      <td className={`px-2 py-2.5 text-right font-bold tabular-nums sm:px-2.5 ${r.cagrPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                         {formatPct(r.cagrPct)}
                       </td>
-                      <td className={`px-2 py-2 text-right tabular-nums font-semibold sm:px-2.5 ${plPos ? "text-emerald-400" : "text-rose-400"}`}>
+                      <td className={`px-2 py-2.5 text-right tabular-nums font-bold sm:px-2.5 ${plPos ? "text-emerald-400" : "text-rose-400"}`}>
                         {formatNpr(pl)}
                       </td>
-                      <td className="px-2 py-2 text-right tabular-nums text-zinc-200 sm:px-2.5">{r.allocationPct.toFixed(1)}%</td>
-                      <td className="px-2 py-2 text-right sm:px-2.5">
+                      <td className="px-2 py-2.5 text-right font-bold tabular-nums text-zinc-100 sm:px-2.5">{r.allocationPct.toFixed(1)}%</td>
+                      <td className="px-2 py-2.5 text-right sm:px-2.5">
                         <Link
                           href={r.manageHref}
                           className="inline-grid h-8 w-8 place-items-center rounded-md border border-white/[0.1] text-zinc-400 transition-all duration-500 hover:border-emerald-400/35 hover:bg-emerald-500/10 hover:text-emerald-200 sm:h-8 sm:w-8 sm:rounded-lg"
                           aria-label={`Edit ${r.name}`}
                         >
-                          <Pencil className="h-3 w-3" strokeWidth={2} />
+                          <Pencil className="h-3.5 w-3.5" strokeWidth={2} />
                         </Link>
                       </td>
                     </tr>
