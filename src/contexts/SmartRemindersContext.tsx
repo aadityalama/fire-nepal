@@ -35,7 +35,7 @@ type SmartRemindersContextValue = {
   overdueCount: number;
   upcomingSoonCount: number;
   markReminderPaid: (id: string) => Promise<void>;
-  addReminder: (input: Omit<Reminder, "id" | "createdAt">) => Promise<void>;
+  addReminder: (input: Omit<Reminder, "id" | "createdAt">) => Promise<Reminder | null>;
   /** Returns true when the reminder was updated successfully. */
   updateReminder: (id: string, patch: Partial<Omit<Reminder, "id" | "createdAt">>) => Promise<boolean>;
   deleteReminder: (id: string) => Promise<void>;
@@ -286,7 +286,7 @@ export function SmartRemindersProvider({ children }: { children: ReactNode }) {
   );
 
   const addReminder = useCallback(
-    async (input: Omit<Reminder, "id" | "createdAt">) => {
+    async (input: Omit<Reminder, "id" | "createdAt">): Promise<Reminder | null> => {
       if (cloudEnabled) {
         setCloudSyncing(true);
         try {
@@ -316,33 +316,15 @@ export function SmartRemindersProvider({ children }: { children: ReactNode }) {
           const j = (await r.json()) as { ok?: boolean; reminder?: Reminder; error?: string };
           if (!r.ok || !j.ok || !j.reminder) {
             toast.error(j.error ?? "Could not save reminder.");
-            return;
+            return null;
           }
           setCloudReminders((prev) => [j.reminder!, ...(prev ?? [])]);
           setCloudLoaded(true);
-          const now = new Date();
-          if (input.sharedWithFamily) {
-            setStore((prev) => ({
-              ...prev,
-              notifications: [
-                {
-                  id: newId("fam"),
-                  reminderId: j.reminder!.id,
-                  kind: "family_shared",
-                  title: "Shared with family",
-                  body: `“${input.title}” is visible on the family reminder board.`,
-                  createdAt: now.toISOString(),
-                  read: false,
-                },
-                ...prev.notifications,
-              ],
-            }));
-          }
           toast.success("Reminder saved", { description: "Stored in Supabase." });
+          return j.reminder;
         } finally {
           setCloudSyncing(false);
         }
-        return;
       }
 
       const now = new Date();
@@ -351,24 +333,8 @@ export function SmartRemindersProvider({ children }: { children: ReactNode }) {
         id: newId("r"),
         createdAt: now.toISOString(),
       };
-      setStore((prev) => {
-        let notifications = prev.notifications;
-        if (r.sharedWithFamily) {
-          notifications = [
-            {
-              id: newId("fam"),
-              reminderId: r.id,
-              kind: "family_shared",
-              title: "Shared with family",
-              body: `“${r.title}” is visible on the family reminder board.`,
-              createdAt: now.toISOString(),
-              read: false,
-            },
-            ...notifications,
-          ];
-        }
-        return { ...prev, reminders: [r, ...prev.reminders], notifications };
-      });
+      setStore((prev) => ({ ...prev, reminders: [r, ...prev.reminders] }));
+      return r;
     },
     [setStore, cloudEnabled],
   );
@@ -510,27 +476,13 @@ export function SmartRemindersProvider({ children }: { children: ReactNode }) {
     }));
   }, [setStore]);
 
-  const pushFamilyShareNotice = useCallback(
-    (title: string) => {
-      const now = new Date();
-      setStore((prev) => ({
-        ...prev,
-        notifications: [
-          {
-            id: newId("fam"),
-            reminderId: null,
-            kind: "family_shared",
-            title: "Family workspace",
-            body: title,
-            createdAt: now.toISOString(),
-            read: false,
-          },
-          ...prev.notifications,
-        ],
-      }));
-    },
-    [setStore],
-  );
+  /** @deprecated Demo ping removed — use Family Workspace Notify Family Members. */
+  const pushFamilyShareNotice = useCallback((title: string) => {
+    void title;
+    toast.message("Use Family Workspace", {
+      description: "Notify Family Members sends real in-app + email notifications to household members.",
+    });
+  }, []);
 
   const unreadNotificationCount = useMemo(() => store.notifications.filter((n) => !n.read).length, [store.notifications]);
 

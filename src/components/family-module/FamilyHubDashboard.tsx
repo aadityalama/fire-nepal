@@ -11,6 +11,7 @@ import { FamilyFieldLabel, FamilyInput, FamilySelect, FamilyTextarea } from "@/c
 import { FamilyOverlay } from "@/components/family-module/ui/FamilyOverlay";
 import { FamilyGlassCard, FamilySectionTitle, familyHeadingClass, familyMutedText } from "./FamilyUiPrimitives";
 import { BackToReturnChecklistBannerSlot } from "@/components/return-to-nepal/BackToReturnChecklistBannerSlot";
+import { FamilyHouseholdWorkspace } from "@/components/family-household/FamilyHouseholdWorkspace";
 
 function formatNpr(n: number): string {
   return new Intl.NumberFormat("en-NP", { maximumFractionDigits: 0 }).format(n);
@@ -64,6 +65,10 @@ export function FamilyHubDashboard() {
         >
           Open Parenting AI <ArrowRight size={16} />
         </Link>
+      </div>
+
+      <div className="mb-5">
+        <FamilyHouseholdWorkspace />
       </div>
 
       <div className="grid gap-4 sm:gap-5 lg:grid-cols-12 lg:gap-6">

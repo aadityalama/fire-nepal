@@ -1,0 +1,965 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getMembershipByUserId } from "@/services/membership-service";
+import { isResendApiKeyConfigured, resolveResendFromAddress, sendEmailViaResend } from "@/lib/resend-api";
+import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
+import { normalizeDueTime } from "@/lib/scheduled-reminders/schedule-logic";
+import { buildFamilyInviteEmail, buildFamilyPingEmail } from "@/lib/family-household/email-templates";
+import { isValidInviteEmail, normalizeInviteEmail, ownerMayManageFamilyReminders } from "@/lib/family-household/policy";
+import {
+  buildFamilyInviteAcceptUrl,
+  buildFamilyWorkspaceUrl,
+  generateInviteToken,
+  hashInviteToken,
+} from "@/lib/family-household/tokens";
+import {
+  FAMILY_INVITE_TTL_MS,
+  FAMILY_PING_COOLDOWN_SECONDS,
+  FAMILY_PING_MAX_PER_HOUR,
+  type FamilyHousehold,
+  type FamilyHouseholdInvitation,
+  type FamilyHouseholdMember,
+  type FamilyNotifyDeliveryResult,
+  type FamilyNotifyPreview,
+  type FamilyReminderShare,
+} from "@/lib/family-household/types";
+import {
+  filterRemindersForFamilyPing,
+  sumUpcomingAmountsNpr,
+  type ShareableReminderRow,
+} from "@/lib/family-household/yellow-window";
+import type { Database } from "@/types/supabase-database";
+
+type Sb = SupabaseClient<Database>;
+
+function mapHousehold(row: Record<string, unknown>): FamilyHousehold {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    ownerUserId: String(row.owner_user_id),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapMember(row: Record<string, unknown>): FamilyHouseholdMember {
+  return {
+    id: String(row.id),
+    householdId: String(row.household_id),
+    userId: String(row.user_id),
+    role: row.role === "owner" ? "owner" : "member",
+    canViewShared: row.can_view_shared !== false,
+    canEditShared: row.can_edit_shared === true,
+    canMarkPaid: row.can_mark_paid !== false,
+    canPing: row.can_ping === true || row.role === "owner",
+    status: row.status === "removed" ? "removed" : "active",
+    joinedAt: String(row.joined_at),
+    removedAt: row.removed_at == null ? null : String(row.removed_at),
+  };
+}
+
+function mapInvite(row: Record<string, unknown>): FamilyHouseholdInvitation {
+  return {
+    id: String(row.id),
+    householdId: String(row.household_id),
+    email: String(row.email),
+    invitedBy: String(row.invited_by),
+    status: row.status as FamilyHouseholdInvitation["status"],
+    expiresAt: String(row.expires_at),
+    acceptedBy: row.accepted_by == null ? null : String(row.accepted_by),
+    acceptedAt: row.accepted_at == null ? null : String(row.accepted_at),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapShare(row: Record<string, unknown>): FamilyReminderShare {
+  return {
+    id: String(row.id),
+    reminderId: String(row.reminder_id),
+    householdId: String(row.household_id),
+    sharedBy: String(row.shared_by),
+    canEdit: row.can_edit === true,
+    canMarkPaid: row.can_mark_paid !== false,
+    autoNotifyFamily: row.auto_notify_family === true,
+    sharedAt: String(row.shared_at),
+    revokedAt: row.revoked_at == null ? null : String(row.revoked_at),
+  };
+}
+
+export async function requireUser(sb: Sb): Promise<{ id: string; email: string }> {
+  const { data, error } = await sb.auth.getUser();
+  if (error || !data.user) throw Object.assign(new Error("Unauthorized — sign in to use Family Reminders"), { status: 401 });
+  const email = (data.user.email ?? "").trim().toLowerCase();
+  if (!email) throw Object.assign(new Error("Account email required"), { status: 400 });
+  return { id: data.user.id, email };
+}
+
+/** Map missing-table / schema-cache errors to an actionable message (never fake success). */
+export function formatFamilyHouseholdDbError(message: string): string {
+  if (/schema cache|does not exist|Could not find the table|relation .* does not exist/i.test(message)) {
+    return "Family household tables are not applied yet. Ask an admin to run migration 20261128120000_family_household_reminders.sql before creating households.";
+  }
+  return message;
+}
+
+export async function assertOwnerElite(sb: Sb, userId: string): Promise<void> {
+  const membership = await getMembershipByUserId(sb, userId);
+  const gate = ownerMayManageFamilyReminders(membership);
+  if (!gate.allowed) throw Object.assign(new Error(gate.reason ?? "Elite required"), { status: 403 });
+}
+
+export async function getActiveMembership(
+  sb: Sb,
+  householdId: string,
+  userId: string,
+): Promise<FamilyHouseholdMember | null> {
+  const { data, error } = await sb
+    .from("family_household_members")
+    .select("*")
+    .eq("household_id", householdId)
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? mapMember(data as never) : null;
+}
+
+export async function createHousehold(sb: Sb, userId: string, name: string): Promise<FamilyHousehold> {
+  await assertOwnerElite(sb, userId);
+  const trimmed = name.trim();
+  if (!trimmed) throw Object.assign(new Error("Household name is required"), { status: 400 });
+
+  const { data: existing } = await sb
+    .from("family_households")
+    .select("id")
+    .eq("owner_user_id", userId)
+    .limit(1);
+  if (existing?.length) {
+    throw Object.assign(new Error("You already own a household. Manage members from Family Workspace."), {
+      status: 409,
+    });
+  }
+
+  const { data, error } = await sb
+    .from("family_households")
+    .insert({ name: trimmed, owner_user_id: userId })
+    .select("*")
+    .single();
+  if (error) throw Object.assign(new Error(formatFamilyHouseholdDbError(error.message)), { status: 500 });
+
+  const { error: memErr } = await sb.from("family_household_members").insert({
+    household_id: data.id,
+    user_id: userId,
+    role: "owner",
+    can_view_shared: true,
+    can_edit_shared: true,
+    can_mark_paid: true,
+    can_ping: true,
+    status: "active",
+  });
+  if (memErr) throw new Error(memErr.message);
+  return mapHousehold(data as never);
+}
+
+export async function listHouseholdsForUser(sb: Sb, userId: string): Promise<FamilyHousehold[]> {
+  const { data: memberships, error } = await sb
+    .from("family_household_members")
+    .select("household_id")
+    .eq("user_id", userId)
+    .eq("status", "active");
+  if (error) throw Object.assign(new Error(formatFamilyHouseholdDbError(error.message)), { status: 500 });
+  const ids = (memberships ?? []).map((m) => String((m as { household_id: string }).household_id));
+  if (!ids.length) return [];
+  const { data, error: hErr } = await sb.from("family_households").select("*").in("id", ids);
+  if (hErr) throw new Error(hErr.message);
+  return (data ?? []).map((r) => mapHousehold(r as never));
+}
+
+export async function listMembers(sb: Sb, householdId: string): Promise<FamilyHouseholdMember[]> {
+  const { data, error } = await sb
+    .from("family_household_members")
+    .select("*")
+    .eq("household_id", householdId)
+    .eq("status", "active")
+    .order("joined_at", { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((r) => mapMember(r as never));
+}
+
+export async function createInvitation(
+  sb: Sb,
+  input: { householdId: string; ownerUserId: string; ownerEmail: string; email: string; origin?: string },
+): Promise<{ invitation: FamilyHouseholdInvitation; acceptUrl: string; emailSent: boolean; emailError?: string }> {
+  await assertOwnerElite(sb, input.ownerUserId);
+  const household = await requireOwnedHousehold(sb, input.householdId, input.ownerUserId);
+  const email = normalizeInviteEmail(input.email);
+  if (!isValidInviteEmail(email)) throw Object.assign(new Error("Invalid invitation email"), { status: 400 });
+  if (email === input.ownerEmail) {
+    throw Object.assign(new Error("You cannot invite your own account"), { status: 400 });
+  }
+
+  const { raw, hash } = generateInviteToken();
+  const expiresAt = new Date(Date.now() + FAMILY_INVITE_TTL_MS).toISOString();
+  const { data, error } = await sb
+    .from("family_household_invitations")
+    .insert({
+      household_id: input.householdId,
+      email,
+      invited_by: input.ownerUserId,
+      token_hash: hash,
+      status: "pending",
+      expires_at: expiresAt,
+    })
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+
+  const acceptUrl = buildFamilyInviteAcceptUrl(raw, input.origin);
+  let emailSent = false;
+  let emailError: string | undefined;
+  if (isResendApiKeyConfigured()) {
+    const built = buildFamilyInviteEmail({
+      householdName: household.name,
+      inviterLabel: input.ownerEmail,
+      acceptUrl,
+      expiresAtIso: expiresAt,
+    });
+    const res = await sendEmailViaResend({
+      from: resolveResendFromAddress(),
+      to: [email],
+      subject: built.subject,
+      html: built.html,
+      text: built.text,
+    });
+    emailSent = res.ok;
+    if (!res.ok) emailError = res.message;
+  } else {
+    emailError = "RESEND_API_KEY is not configured";
+  }
+
+  return { invitation: mapInvite(data as never), acceptUrl, emailSent, emailError };
+}
+
+export async function acceptInvitation(
+  userClient: Sb,
+  input: { rawToken: string; userId: string; userEmail: string },
+): Promise<{ householdId: string }> {
+  const admin = createSupabaseServiceRoleClient();
+  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
+
+  const hash = hashInviteToken(input.rawToken);
+  const { data: invite, error } = await admin
+    .from("family_household_invitations")
+    .select("*")
+    .eq("token_hash", hash)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!invite) throw Object.assign(new Error("Invitation not found"), { status: 404 });
+  if (invite.status !== "pending") {
+    throw Object.assign(new Error(`Invitation is ${invite.status}`), { status: 409 });
+  }
+  if (new Date(invite.expires_at).getTime() < Date.now()) {
+    await admin
+      .from("family_household_invitations")
+      .update({ status: "expired" })
+      .eq("id", invite.id);
+    throw Object.assign(new Error("Invitation expired"), { status: 410 });
+  }
+  if (normalizeInviteEmail(String(invite.email)) !== normalizeInviteEmail(input.userEmail)) {
+    throw Object.assign(new Error("Sign in with the invited email address to accept"), { status: 403 });
+  }
+
+  const householdId = String(invite.household_id);
+  const { data: existing } = await admin
+    .from("family_household_members")
+    .select("*")
+    .eq("household_id", householdId)
+    .eq("user_id", input.userId)
+    .maybeSingle();
+
+  if (existing) {
+    if (existing.status === "removed") {
+      const { error: reErr } = await admin
+        .from("family_household_members")
+        .update({
+          status: "active",
+          removed_at: null,
+          role: "member",
+          can_view_shared: true,
+          can_edit_shared: false,
+          can_mark_paid: true,
+          can_ping: false,
+          joined_at: new Date().toISOString(),
+        })
+        .eq("id", existing.id);
+      if (reErr) throw new Error(reErr.message);
+    }
+  } else {
+    const { error: insErr } = await admin.from("family_household_members").insert({
+      household_id: householdId,
+      user_id: input.userId,
+      role: "member",
+      can_view_shared: true,
+      can_edit_shared: false,
+      can_mark_paid: true,
+      can_ping: false,
+      status: "active",
+    });
+    if (insErr) throw new Error(insErr.message);
+  }
+
+  const { error: upErr } = await admin
+    .from("family_household_invitations")
+    .update({
+      status: "accepted",
+      accepted_by: input.userId,
+      accepted_at: new Date().toISOString(),
+      token_hash: createHash("sha256").update(`${hash}:consumed:${randomUUID()}`).digest("hex"),
+    })
+    .eq("id", invite.id)
+    .eq("status", "pending");
+  if (upErr) throw new Error(upErr.message);
+
+  void userClient;
+  return { householdId };
+}
+
+export async function revokeInvitation(sb: Sb, householdId: string, inviteId: string, ownerUserId: string) {
+  await requireOwnedHousehold(sb, householdId, ownerUserId);
+  const { error } = await sb
+    .from("family_household_invitations")
+    .update({ status: "revoked", revoked_at: new Date().toISOString() })
+    .eq("id", inviteId)
+    .eq("household_id", householdId)
+    .eq("status", "pending");
+  if (error) throw new Error(error.message);
+}
+
+export async function removeMember(sb: Sb, householdId: string, memberId: string, ownerUserId: string) {
+  await requireOwnedHousehold(sb, householdId, ownerUserId);
+  const { data: member, error } = await sb
+    .from("family_household_members")
+    .select("*")
+    .eq("id", memberId)
+    .eq("household_id", householdId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!member) throw Object.assign(new Error("Member not found"), { status: 404 });
+  if (member.role === "owner" || member.user_id === ownerUserId) {
+    throw Object.assign(new Error("Cannot remove the household owner"), { status: 400 });
+  }
+  const { error: upErr } = await sb
+    .from("family_household_members")
+    .update({ status: "removed", removed_at: new Date().toISOString() })
+    .eq("id", memberId);
+  if (upErr) throw new Error(upErr.message);
+}
+
+export async function leaveHousehold(sb: Sb, householdId: string, userId: string) {
+  const membership = await getActiveMembership(sb, householdId, userId);
+  if (!membership) throw Object.assign(new Error("Not a household member"), { status: 404 });
+  if (membership.role === "owner") {
+    throw Object.assign(new Error("Owners cannot leave — transfer ownership or delete the household"), {
+      status: 400,
+    });
+  }
+  const { error } = await sb
+    .from("family_household_members")
+    .update({ status: "removed", removed_at: new Date().toISOString() })
+    .eq("id", membership.id);
+  if (error) throw new Error(error.message);
+}
+
+async function requireOwnedHousehold(sb: Sb, householdId: string, ownerUserId: string): Promise<FamilyHousehold> {
+  const { data, error } = await sb.from("family_households").select("*").eq("id", householdId).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw Object.assign(new Error("Household not found"), { status: 404 });
+  if (String(data.owner_user_id) !== ownerUserId) {
+    throw Object.assign(new Error("Only the household owner can perform this action"), { status: 403 });
+  }
+  return mapHousehold(data as never);
+}
+
+export async function shareReminderWithHousehold(
+  sb: Sb,
+  input: {
+    userId: string;
+    reminderId: string;
+    householdId: string;
+    canEdit?: boolean;
+    canMarkPaid?: boolean;
+    autoNotifyFamily?: boolean;
+  },
+): Promise<FamilyReminderShare> {
+  await assertOwnerElite(sb, input.userId);
+  await requireOwnedHousehold(sb, input.householdId, input.userId);
+
+  const { data: reminder, error: rErr } = await sb
+    .from("scheduled_reminders")
+    .select("id,user_id")
+    .eq("id", input.reminderId)
+    .eq("user_id", input.userId)
+    .maybeSingle();
+  if (rErr) throw new Error(rErr.message);
+  if (!reminder) throw Object.assign(new Error("Reminder not found"), { status: 404 });
+
+  const { data: existing } = await sb
+    .from("family_reminder_shares")
+    .select("*")
+    .eq("reminder_id", input.reminderId)
+    .eq("household_id", input.householdId)
+    .maybeSingle();
+
+  if (existing) {
+    const { data, error } = await sb
+      .from("family_reminder_shares")
+      .update({
+        revoked_at: null,
+        can_edit: input.canEdit === true,
+        can_mark_paid: input.canMarkPaid !== false,
+        auto_notify_family: input.autoNotifyFamily === true,
+        shared_by: input.userId,
+        shared_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+
+    await sb
+      .from("scheduled_reminders")
+      .update({ shared_with_family: true, updated_at: new Date().toISOString() })
+      .eq("id", input.reminderId)
+      .eq("user_id", input.userId);
+
+    return mapShare(data as never);
+  }
+
+  const { data, error } = await sb
+    .from("family_reminder_shares")
+    .insert({
+      reminder_id: input.reminderId,
+      household_id: input.householdId,
+      shared_by: input.userId,
+      can_edit: input.canEdit === true,
+      can_mark_paid: input.canMarkPaid !== false,
+      auto_notify_family: input.autoNotifyFamily === true,
+    })
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+
+  await sb
+    .from("scheduled_reminders")
+    .update({ shared_with_family: true, updated_at: new Date().toISOString() })
+    .eq("id", input.reminderId)
+    .eq("user_id", input.userId);
+
+  return mapShare(data as never);
+}
+
+export async function revokeReminderShare(
+  sb: Sb,
+  input: { userId: string; householdId: string; shareId: string },
+): Promise<void> {
+  await requireOwnedHousehold(sb, input.householdId, input.userId);
+  const { data: share, error } = await sb
+    .from("family_reminder_shares")
+    .select("*")
+    .eq("id", input.shareId)
+    .eq("household_id", input.householdId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!share) throw Object.assign(new Error("Share not found"), { status: 404 });
+
+  const { error: upErr } = await sb
+    .from("family_reminder_shares")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("id", input.shareId);
+  if (upErr) throw new Error(upErr.message);
+
+  const { count } = await sb
+    .from("family_reminder_shares")
+    .select("id", { count: "exact", head: true })
+    .eq("reminder_id", share.reminder_id)
+    .is("revoked_at", null);
+  if (!count) {
+    await sb
+      .from("scheduled_reminders")
+      .update({ shared_with_family: false, updated_at: new Date().toISOString() })
+      .eq("id", share.reminder_id)
+      .eq("user_id", input.userId);
+  }
+}
+
+async function loadShareableRows(sb: Sb, householdId: string): Promise<ShareableReminderRow[]> {
+  const { data: shares, error } = await sb
+    .from("family_reminder_shares")
+    .select("*")
+    .eq("household_id", householdId)
+    .is("revoked_at", null);
+  if (error) throw new Error(error.message);
+  if (!shares?.length) return [];
+
+  const reminderIds = shares.map((s) => String((s as { reminder_id: string }).reminder_id));
+  const { data: reminders, error: rErr } = await sb
+    .from("scheduled_reminders")
+    .select("*")
+    .in("id", reminderIds)
+    .eq("is_completed", false);
+  if (rErr) throw new Error(rErr.message);
+
+  const byId = new Map((reminders ?? []).map((r) => [String((r as { id: string }).id), r as Record<string, unknown>]));
+  const out: ShareableReminderRow[] = [];
+  for (const s of shares) {
+    const share = s as Record<string, unknown>;
+    const rem = byId.get(String(share.reminder_id));
+    if (!rem) continue;
+    if (rem.is_archived === true) continue;
+    const amt = rem.amount;
+    const amountNpr =
+      amt == null || amt === ""
+        ? null
+        : typeof amt === "number"
+          ? Math.round(amt)
+          : Math.round(Number.parseFloat(String(amt)));
+    out.push({
+      shareId: String(share.id),
+      reminderId: String(rem.id),
+      title: String(rem.title),
+      amountNpr: amountNpr != null && Number.isFinite(amountNpr) ? Math.max(0, amountNpr) : null,
+      dueDate: String(rem.due_date),
+      dueTime: normalizeDueTime(String(rem.due_time ?? "09:00")),
+      timezone: String(rem.timezone || "Asia/Kathmandu"),
+      repeatFrequency: String(rem.repeat_frequency || "monthly"),
+      isCompleted: rem.is_completed === true,
+      isArchived: rem.is_archived === true,
+      canEdit: share.can_edit === true,
+      canMarkPaid: share.can_mark_paid !== false,
+      autoNotifyFamily: share.auto_notify_family === true,
+      ownerUserId: String(rem.user_id),
+    });
+  }
+  return out;
+}
+
+export async function listSharedRemindersForMember(
+  sb: Sb,
+  householdId: string,
+  userId: string,
+  yellowWindowDays = 60,
+): Promise<FamilyNotifyPreview["reminders"]> {
+  const windowDays = Math.min(60, Math.max(1, Math.round(yellowWindowDays)));
+  const membership = await getActiveMembership(sb, householdId, userId);
+  if (!membership || !membership.canViewShared) {
+    throw Object.assign(new Error("Not authorized to view shared reminders"), { status: 403 });
+  }
+  const rows = await loadShareableRows(sb, householdId);
+  // Board view: all active explicitly shared reminders. Yellow Window applies to notify only.
+  return rows
+    .filter((r) => !r.isCompleted && !r.isArchived)
+    .map((r) => {
+      const inWindow = filterRemindersForFamilyPing([r], { yellowWindowDays: windowDays })[0];
+      if (inWindow) return inWindow;
+      return {
+        shareId: r.shareId,
+        reminderId: r.reminderId,
+        title: r.title,
+        amountNpr: r.amountNpr,
+        dueDate: r.dueDate,
+        dueTime: r.dueTime,
+        timezone: r.timezone,
+        repeatFrequency: r.repeatFrequency,
+        paymentStatus: "scheduled" as const,
+        canEdit: r.canEdit,
+        canMarkPaid: r.canMarkPaid,
+        autoNotifyFamily: r.autoNotifyFamily,
+        ownerUserId: r.ownerUserId,
+      };
+    })
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.title.localeCompare(b.title));
+}
+
+async function resolveRecipientEmails(
+  admin: Sb,
+  members: FamilyHouseholdMember[],
+): Promise<Array<{ userId: string; email: string; displayName: string | null }>> {
+  const out: Array<{ userId: string; email: string; displayName: string | null }> = [];
+  for (const m of members) {
+    if (!m.canViewShared) continue;
+    try {
+      const { data } = await admin.auth.admin.getUserById(m.userId);
+      const email = (data.user?.email ?? "").trim().toLowerCase();
+      if (!email) continue;
+      const displayName =
+        (data.user?.user_metadata?.full_name as string | undefined) ||
+        (data.user?.user_metadata?.name as string | undefined) ||
+        null;
+      out.push({ userId: m.userId, email, displayName });
+    } catch {
+      /* skip unresolved */
+    }
+  }
+  return out;
+}
+
+export async function buildNotifyPreview(
+  sb: Sb,
+  input: { householdId: string; actorUserId: string; yellowWindowDays: number },
+): Promise<FamilyNotifyPreview> {
+  const membership = await getActiveMembership(sb, input.householdId, input.actorUserId);
+  if (!membership) throw Object.assign(new Error("Not a household member"), { status: 403 });
+  if (!(membership.canPing || membership.role === "owner")) {
+    throw Object.assign(new Error("You do not have permission to notify family members"), { status: 403 });
+  }
+  if (membership.role === "owner") await assertOwnerElite(sb, input.actorUserId);
+
+  const { data: household, error } = await sb
+    .from("family_households")
+    .select("*")
+    .eq("id", input.householdId)
+    .single();
+  if (error) throw new Error(error.message);
+
+  const members = await listMembers(sb, input.householdId);
+  const admin = createSupabaseServiceRoleClient();
+  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
+
+  const recipients = (await resolveRecipientEmails(admin, members)).filter((r) => r.userId !== input.actorUserId);
+  const rows = await loadShareableRows(sb, input.householdId);
+  const reminders = filterRemindersForFamilyPing(rows, { yellowWindowDays: input.yellowWindowDays });
+  const cooldownRemainingSeconds = await pingCooldownRemaining(sb, input.householdId, input.actorUserId);
+
+  return {
+    householdId: input.householdId,
+    householdName: String(household.name),
+    recipients,
+    reminders,
+    totalUpcomingNpr: sumUpcomingAmountsNpr(reminders),
+    overdueCount: reminders.filter((r) => r.paymentStatus === "overdue").length,
+    upcomingCount: reminders.filter((r) => r.paymentStatus === "upcoming").length,
+    yellowWindowDays: input.yellowWindowDays,
+    cooldownRemainingSeconds,
+  };
+}
+
+async function pingCooldownRemaining(sb: Sb, householdId: string, actorUserId: string): Promise<number> {
+  const since = new Date(Date.now() - FAMILY_PING_COOLDOWN_SECONDS * 1000).toISOString();
+  const { data } = await sb
+    .from("family_ping_batches")
+    .select("created_at")
+    .eq("household_id", householdId)
+    .eq("actor_user_id", actorUserId)
+    .eq("status", "completed")
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (!data?.length) return 0;
+  const created = new Date(String(data[0].created_at)).getTime();
+  const remaining = FAMILY_PING_COOLDOWN_SECONDS - Math.floor((Date.now() - created) / 1000);
+  return Math.max(0, remaining);
+}
+
+async function assertPingRateLimit(sb: Sb, householdId: string, actorUserId: string) {
+  const cooldown = await pingCooldownRemaining(sb, householdId, actorUserId);
+  if (cooldown > 0) {
+    throw Object.assign(new Error(`Please wait ${cooldown}s before notifying family again`), {
+      status: 429,
+      cooldown,
+    });
+  }
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const { count } = await sb
+    .from("family_ping_batches")
+    .select("id", { count: "exact", head: true })
+    .eq("actor_user_id", actorUserId)
+    .eq("household_id", householdId)
+    .eq("status", "completed")
+    .gte("created_at", hourAgo);
+  if ((count ?? 0) >= FAMILY_PING_MAX_PER_HOUR) {
+    throw Object.assign(new Error("Hourly family notify limit reached"), { status: 429 });
+  }
+}
+
+export async function sendFamilyNotify(
+  sb: Sb,
+  input: {
+    householdId: string;
+    actorUserId: string;
+    actorEmail: string;
+    yellowWindowDays: number;
+    idempotencyKey: string;
+    origin?: string;
+  },
+): Promise<FamilyNotifyDeliveryResult> {
+  const key = input.idempotencyKey.trim().slice(0, 128);
+  if (!key) throw Object.assign(new Error("idempotencyKey required"), { status: 400 });
+
+  const { data: prior } = await sb
+    .from("family_ping_batches")
+    .select("*")
+    .eq("idempotency_key", key)
+    .maybeSingle();
+  if (prior && prior.status === "completed") {
+    const summary = (prior.summary ?? {}) as Record<string, unknown>;
+    return {
+      ok: true,
+      batchId: String(prior.id),
+      inAppSent: Number(prior.in_app_sent ?? 0),
+      emailSent: Number(prior.email_sent ?? 0),
+      emailFailed: Number(prior.email_failed ?? 0),
+      skipped: Number(summary.skipped ?? 0),
+    };
+  }
+
+  try {
+    await assertPingRateLimit(sb, input.householdId, input.actorUserId);
+  } catch (e) {
+    const err = e as Error & { status?: number };
+    if (err.status === 429) {
+      await sb.from("family_ping_batches").upsert(
+        {
+          household_id: input.householdId,
+          actor_user_id: input.actorUserId,
+          idempotency_key: `${key}:rate_limited:${Date.now()}`,
+          status: "rate_limited",
+          summary: { error: err.message },
+        },
+        { onConflict: "idempotency_key" },
+      );
+      return { ok: false, rateLimited: true, inAppSent: 0, emailSent: 0, emailFailed: 0, skipped: 0, error: err.message };
+    }
+    throw e;
+  }
+
+  const preview = await buildNotifyPreview(sb, {
+    householdId: input.householdId,
+    actorUserId: input.actorUserId,
+    yellowWindowDays: input.yellowWindowDays,
+  });
+
+  if (!preview.reminders.length) {
+    return {
+      ok: false,
+      inAppSent: 0,
+      emailSent: 0,
+      emailFailed: 0,
+      skipped: 0,
+      error: "No overdue or upcoming shared reminders within the Yellow Window",
+    };
+  }
+  if (!preview.recipients.length) {
+    return {
+      ok: false,
+      inAppSent: 0,
+      emailSent: 0,
+      emailFailed: 0,
+      skipped: 0,
+      error: "No eligible family recipients (invite members first)",
+    };
+  }
+
+  const admin = createSupabaseServiceRoleClient();
+  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
+
+  const workspaceUrl = buildFamilyWorkspaceUrl(input.householdId, input.origin);
+  const emailBuilt = buildFamilyPingEmail({
+    householdName: preview.householdName,
+    actorLabel: input.actorEmail,
+    reminders: preview.reminders,
+    totalUpcomingNpr: preview.totalUpcomingNpr,
+    workspaceUrl,
+  });
+
+  let inAppSent = 0;
+  let emailSent = 0;
+  let emailFailed = 0;
+  let skipped = 0;
+  const perRecipient: FamilyNotifyDeliveryResult["perRecipient"] = [];
+
+  for (const recipient of preview.recipients) {
+    const { data: notif, error: nErr } = await admin
+      .from("family_notifications")
+      .insert({
+        household_id: input.householdId,
+        recipient_user_id: recipient.userId,
+        actor_user_id: input.actorUserId,
+        kind: "family_ping",
+        title: `${preview.householdName}: family payment board`,
+        body: `${preview.overdueCount} overdue · ${preview.upcomingCount} upcoming · ${preview.totalUpcomingNpr.toLocaleString("en-IN")} NPR in shared reminders`,
+        payload: {
+          reminderIds: preview.reminders.map((r) => r.reminderId),
+          workspaceUrl,
+          totalUpcomingNpr: preview.totalUpcomingNpr,
+        },
+      })
+      .select("*")
+      .single();
+
+    let inAppStatus: "sent" | "failed" = "sent";
+    if (nErr || !notif) {
+      inAppStatus = "failed";
+      skipped += 1;
+    } else {
+      inAppSent += 1;
+      await admin.from("family_notification_deliveries").upsert(
+        {
+          notification_id: notif.id,
+          channel: "in_app",
+          status: "sent",
+          idempotency_key: `in_app:${key}:${recipient.userId}`,
+          provider_message: "persisted",
+        },
+        { onConflict: "idempotency_key" },
+      );
+    }
+
+    let emailStatus: "sent" | "failed" | "skipped" = "skipped";
+    let detail: string | undefined;
+    if (!isResendApiKeyConfigured()) {
+      emailStatus = "skipped";
+      detail = "RESEND_API_KEY missing";
+      skipped += 1;
+    } else if (inAppStatus === "failed" || !notif) {
+      emailStatus = "skipped";
+      detail = "in-app persist failed";
+    } else {
+      const send = await sendEmailViaResend({
+        from: resolveResendFromAddress(),
+        to: [recipient.email],
+        subject: emailBuilt.subject,
+        html: emailBuilt.html,
+        text: emailBuilt.text,
+      });
+      if (send.ok) {
+        emailStatus = "sent";
+        emailSent += 1;
+        await admin.from("family_notification_deliveries").upsert(
+          {
+            notification_id: notif.id,
+            channel: "email",
+            status: "sent",
+            idempotency_key: `email:${key}:${recipient.userId}`,
+            provider_message: send.id ? `resend:${send.id}` : "sent",
+          },
+          { onConflict: "idempotency_key" },
+        );
+      } else {
+        emailStatus = "failed";
+        emailFailed += 1;
+        detail = send.message;
+        await admin.from("family_notification_deliveries").upsert(
+          {
+            notification_id: notif.id,
+            channel: "email",
+            status: "failed",
+            idempotency_key: `email:${key}:${recipient.userId}`,
+            provider_message: send.message.slice(0, 2000),
+          },
+          { onConflict: "idempotency_key" },
+        );
+      }
+    }
+
+    perRecipient.push({
+      userId: recipient.userId,
+      email: recipient.email,
+      inApp: inAppStatus,
+      emailChannel: emailStatus,
+      detail,
+    });
+  }
+
+  const { data: batch, error: bErr } = await admin
+    .from("family_ping_batches")
+    .insert({
+      household_id: input.householdId,
+      actor_user_id: input.actorUserId,
+      idempotency_key: key,
+      reminder_count: preview.reminders.length,
+      recipient_count: preview.recipients.length,
+      email_sent: emailSent,
+      email_failed: emailFailed,
+      in_app_sent: inAppSent,
+      status: "completed",
+      summary: {
+        skipped,
+        overdueCount: preview.overdueCount,
+        upcomingCount: preview.upcomingCount,
+        totalUpcomingNpr: preview.totalUpcomingNpr,
+        yellowWindowDays: preview.yellowWindowDays,
+      },
+    })
+    .select("*")
+    .single();
+  if (bErr) {
+    // Unique violation = concurrent retry; treat as success idempotent
+    if (/duplicate|unique/i.test(bErr.message)) {
+      return { ok: true, inAppSent, emailSent, emailFailed, skipped, perRecipient };
+    }
+    throw new Error(bErr.message);
+  }
+
+  return {
+    ok: emailFailed === 0 || inAppSent > 0,
+    batchId: batch ? String(batch.id) : undefined,
+    inAppSent,
+    emailSent,
+    emailFailed,
+    skipped,
+    perRecipient,
+  };
+}
+
+export async function markSharedReminderPaid(
+  sb: Sb,
+  input: { householdId: string; reminderId: string; actorUserId: string },
+): Promise<{ dueDate: string; completed: boolean }> {
+  const membership = await getActiveMembership(sb, input.householdId, input.actorUserId);
+  if (!membership) throw Object.assign(new Error("Not a household member"), { status: 403 });
+
+  const { data: share } = await sb
+    .from("family_reminder_shares")
+    .select("*")
+    .eq("household_id", input.householdId)
+    .eq("reminder_id", input.reminderId)
+    .is("revoked_at", null)
+    .maybeSingle();
+  if (!share) throw Object.assign(new Error("Reminder is not shared with this household"), { status: 404 });
+
+  const canMark =
+    membership.role === "owner" ||
+    (membership.canMarkPaid && share.can_mark_paid !== false) ||
+    share.shared_by === input.actorUserId;
+  if (!canMark) throw Object.assign(new Error("Not permitted to mark paid"), { status: 403 });
+
+  const admin = createSupabaseServiceRoleClient();
+  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
+
+  const { data: rem, error } = await admin
+    .from("scheduled_reminders")
+    .select("*")
+    .eq("id", input.reminderId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!rem) throw Object.assign(new Error("Reminder not found"), { status: 404 });
+
+  const rf = String(rem.repeat_frequency);
+  if (rf === "once") {
+    const { error: upErr } = await admin
+      .from("scheduled_reminders")
+      .update({ is_completed: true, updated_at: new Date().toISOString() })
+      .eq("id", input.reminderId);
+    if (upErr) throw new Error(upErr.message);
+    return { dueDate: String(rem.due_date), completed: true };
+  }
+
+  const { nextDueAfterPaidYmd } = await import("@/lib/scheduled-reminders/schedule-logic");
+  const nextDue = nextDueAfterPaidYmd(String(rem.due_date), rf as never);
+  const { error: upErr } = await admin
+    .from("scheduled_reminders")
+    .update({ due_date: nextDue, updated_at: new Date().toISOString() })
+    .eq("id", input.reminderId);
+  if (upErr) throw new Error(upErr.message);
+  return { dueDate: nextDue, completed: false };
+}
