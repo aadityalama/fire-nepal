@@ -29,7 +29,7 @@
     "db:apply:admin-content": "node scripts/apply-youtube-videos-migration.mjs && node scripts/apply-blog-posts-migration.mjs",
     "db:verify:admin-content": "node scripts/verify-youtube-videos-crud.mjs && node scripts/verify-blog-posts-crud.mjs",
     "test:notification-nav": "npx tsx --test scripts/notification-nav.test.mjs",
-    "test:reminders": "node --test scripts/reminders-pipeline.test.mjs",
+    "test:reminders": "node --test scripts/reminders-pipeline.test.mjs && npx tsx --test scripts/reminder-edit-update.test.mjs",
     "test:reminder-email": "npx tsx --test scripts/reminder-email-lifecycle.test.mjs",
     "verify:production-reminder-emails": "node scripts/verify-production-reminder-emails.mjs",
     "db:apply:reminder-email-lifecycle": "node scripts/apply-scheduled-reminders-email-lifecycle.mjs",

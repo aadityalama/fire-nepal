@@ -36,7 +36,8 @@ type SmartRemindersContextValue = {
   upcomingSoonCount: number;
   markReminderPaid: (id: string) => Promise<void>;
   addReminder: (input: Omit<Reminder, "id" | "createdAt">) => Promise<void>;
-  updateReminder: (id: string, patch: Partial<Omit<Reminder, "id" | "createdAt">>) => void;
+  /** Returns true when the reminder was updated successfully. */
+  updateReminder: (id: string, patch: Partial<Omit<Reminder, "id" | "createdAt">>) => Promise<boolean>;
   deleteReminder: (id: string) => Promise<void>;
   dismissNotification: (id: string) => void;
   markNotificationRead: (id: string) => void;
@@ -373,35 +374,61 @@ export function SmartRemindersProvider({ children }: { children: ReactNode }) {
   );
 
   const updateReminder = useCallback(
-    (id: string, patch: Partial<Omit<Reminder, "id" | "createdAt">>) => {
+    async (id: string, patch: Partial<Omit<Reminder, "id" | "createdAt">>): Promise<boolean> => {
+      if (cloudEnabled && cloudLoaded) {
+        setCloudSyncing(true);
+        try {
+          const body: Record<string, unknown> = {};
+          if (patch.title !== undefined) body.title = patch.title;
+          if (patch.amountNpr !== undefined) body.amountNpr = patch.amountNpr;
+          if (patch.dueDate !== undefined) body.dueDate = patch.dueDate;
+          if (patch.dueTime !== undefined) body.dueTime = patch.dueTime;
+          if (patch.timezone !== undefined) body.timezone = patch.timezone;
+          if (patch.email !== undefined) body.email = patch.email;
+          if (patch.repeatFrequency !== undefined) body.repeatFrequency = patch.repeatFrequency;
+          if (patch.notify7DaysBefore !== undefined) body.notify7DaysBefore = patch.notify7DaysBefore;
+          if (patch.notify3DaysBefore !== undefined) body.notify3DaysBefore = patch.notify3DaysBefore;
+          if (patch.notify1DayBefore !== undefined) body.notify1DayBefore = patch.notify1DayBefore;
+          if (patch.notifyAtDueTime !== undefined) body.notifyAtDueTime = patch.notifyAtDueTime;
+          if (patch.notifyOverdue !== undefined) body.notifyOverdue = patch.notifyOverdue;
+          if (patch.reminderType !== undefined) body.reminderType = patch.reminderType;
+          if (patch.notes !== undefined) body.notes = patch.notes;
+          if (patch.sharedWithFamily !== undefined) body.sharedWithFamily = patch.sharedWithFamily;
+
+          const r = await fetch(`/api/scheduled-reminders/${id}`, {
+            method: "PATCH",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const j = (await r.json()) as { ok?: boolean; reminder?: Reminder; error?: string };
+          if (!r.ok || !j.ok || !j.reminder) {
+            toast.error(j.error ?? "Could not update reminder.");
+            await refreshCloudReminders();
+            return false;
+          }
+          setCloudReminders((prev) => (prev ?? []).map((x) => (x.id === id ? j.reminder! : x)));
+          setStore((prev) => ({
+            ...prev,
+            reminders: prev.reminders.map((x) => (x.id === id ? { ...x, ...j.reminder! } : x)),
+          }));
+          toast.success("Reminder updated successfully.");
+          return true;
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : "Could not update reminder.");
+          await refreshCloudReminders();
+          return false;
+        } finally {
+          setCloudSyncing(false);
+        }
+      }
+
       setStore((prev) => ({
         ...prev,
         reminders: prev.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)),
       }));
-
-      if (cloudEnabled && cloudLoaded) {
-        setCloudReminders((prev) => (prev ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r)));
-        void (async () => {
-          try {
-            const r = await fetch(`/api/scheduled-reminders/${id}`, {
-              method: "PATCH",
-              credentials: "include",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(patch),
-            });
-            const j = (await r.json()) as { ok?: boolean; reminder?: Reminder; error?: string };
-            if (!r.ok || !j.ok || !j.reminder) {
-              toast.error(j.error ?? "Could not update reminder in cloud.");
-              await refreshCloudReminders();
-              return;
-            }
-            setCloudReminders((prev) => (prev ?? []).map((x) => (x.id === id ? j.reminder! : x)));
-          } catch (e) {
-            toast.error(e instanceof Error ? e.message : "Could not update reminder.");
-            await refreshCloudReminders();
-          }
-        })();
-      }
+      toast.success("Reminder updated successfully.");
+      return true;
     },
     [setStore, cloudEnabled, cloudLoaded, refreshCloudReminders],
   );

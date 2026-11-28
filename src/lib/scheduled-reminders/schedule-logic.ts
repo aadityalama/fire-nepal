@@ -300,3 +300,28 @@ export function formatNextSendLabel(nextUtc: Date | null, displayTimezone: strin
   if (!nextUtc || Number.isNaN(nextUtc.getTime())) return "No upcoming email";
   return formatInTimeZone(nextUtc, displayTimezone, "EEE, MMM d, yyyy 'at' HH:mm zzz");
 }
+
+/** Fields that affect cron email fire times / destinations when edited. */
+export const SCHEDULE_SYNC_PATCH_KEYS = [
+  "dueDate",
+  "dueTime",
+  "timezone",
+  "repeatFrequency",
+  "email",
+  "notify7DaysBefore",
+  "notify3DaysBefore",
+  "notify1DayBefore",
+  "notifyAtDueTime",
+  "notifyOverdue",
+] as const;
+
+export type ScheduleSyncPatchKey = (typeof SCHEDULE_SYNC_PATCH_KEYS)[number];
+
+/**
+ * True when a reminder edit touches scheduling inputs.
+ * Cron has no separate pending queue — it recomputes fires from the live row —
+ * so updating these fields is the reschedule. Historical send ledger rows are kept.
+ */
+export function patchAffectsReminderSchedule(patch: Partial<Record<ScheduleSyncPatchKey, unknown>>): boolean {
+  return SCHEDULE_SYNC_PATCH_KEYS.some((key) => key in patch && patch[key] !== undefined);
+}
