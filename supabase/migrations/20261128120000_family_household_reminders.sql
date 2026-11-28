@@ -1,6 +1,10 @@
--- FIRE Nepal: multi-user Smart Family Reminder households
+-- FIRE Nepal: multi-user Smart Family Reminder households (security-hardened)
 -- Explicit reminder shares only — shared_with_family boolean alone does NOT grant cross-account access.
--- Apply via versioned migration; do not run ad-hoc against production without approval.
+-- Apply via versioned migration; do not run against production without approval.
+-- Not previously applied to production (tables missing as of preview blocker).
+
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
 
 -- ---------------------------------------------------------------------------
 -- Households
@@ -14,6 +18,9 @@ create table if not exists public.family_households (
 );
 
 create index if not exists family_households_owner_idx
+  on public.family_households (owner_user_id);
+
+create unique index if not exists family_households_one_active_owner_idx
   on public.family_households (owner_user_id);
 
 -- ---------------------------------------------------------------------------
@@ -151,36 +158,605 @@ create index if not exists family_ping_batches_actor_created_idx
   on public.family_ping_batches (actor_user_id, created_at desc);
 
 -- ---------------------------------------------------------------------------
--- Helper: active membership predicate
+-- Helpers (SECURITY DEFINER, locked search_path)
 -- ---------------------------------------------------------------------------
-create or replace function public.is_active_family_household_member(p_household_id uuid, p_user_id uuid)
+
+-- Elite entitlement from user_profiles SOT (mirrors accessPlan gate; product-approved Elite owner rule).
+create or replace function public.user_has_active_elite_entitlement(p_user_id uuid)
 returns boolean
-language sql
+language plpgsql
 stable
 security definer
 set search_path = public
 as $$
-  select exists (
+declare
+  v_plan text;
+  v_expiry timestamptz;
+  v_suspended timestamptz;
+  v_archived timestamptz;
+begin
+  if p_user_id is null then
+    return false;
+  end if;
+  -- Prevent arbitrary entitlement probes: only self (or service_role callers).
+  if auth.role() = 'authenticated' and auth.uid() is distinct from p_user_id then
+    return false;
+  end if;
+
+  select
+    lower(coalesce(up.membership_plan, 'free')),
+    up.membership_expiry,
+    up.membership_suspended_at,
+    up.membership_archived_at
+  into v_plan, v_expiry, v_suspended, v_archived
+  from public.user_profiles up
+  where up.id = p_user_id;
+
+  if not found then
+    return false;
+  end if;
+  if v_archived is not null or v_suspended is not null then
+    return false;
+  end if;
+  if v_plan is distinct from 'elite' then
+    return false;
+  end if;
+  if v_expiry is not null and v_expiry < now() then
+    return false;
+  end if;
+  return true;
+end;
+$$;
+
+revoke all on function public.user_has_active_elite_entitlement(uuid) from public;
+grant execute on function public.user_has_active_elite_entitlement(uuid) to authenticated;
+grant execute on function public.user_has_active_elite_entitlement(uuid) to service_role;
+
+-- Active membership predicate — authenticated callers may only query their own user_id.
+create or replace function public.is_active_family_household_member(p_household_id uuid, p_user_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if p_household_id is null or p_user_id is null then
+    return false;
+  end if;
+  if auth.role() = 'authenticated' and auth.uid() is distinct from p_user_id then
+    return false;
+  end if;
+  return exists (
     select 1
     from public.family_household_members m
     where m.household_id = p_household_id
       and m.user_id = p_user_id
       and m.status = 'active'
   );
+end;
 $$;
 
 revoke all on function public.is_active_family_household_member(uuid, uuid) from public;
 grant execute on function public.is_active_family_household_member(uuid, uuid) to authenticated;
 grant execute on function public.is_active_family_household_member(uuid, uuid) to service_role;
 
+create or replace function public.is_family_household_owner(p_household_id uuid, p_user_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if p_household_id is null or p_user_id is null then
+    return false;
+  end if;
+  if auth.role() = 'authenticated' and auth.uid() is distinct from p_user_id then
+    return false;
+  end if;
+  return exists (
+    select 1
+    from public.family_households h
+    where h.id = p_household_id
+      and h.owner_user_id = p_user_id
+  );
+end;
+$$;
+
+revoke all on function public.is_family_household_owner(uuid, uuid) from public;
+grant execute on function public.is_family_household_owner(uuid, uuid) to authenticated;
+grant execute on function public.is_family_household_owner(uuid, uuid) to service_role;
+
+-- Atomic household + owner membership (Elite required at DB layer).
+create or replace function public.create_family_household(p_name text)
+returns public.family_households
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_name text := nullif(trim(coalesce(p_name, '')), '');
+  v_row public.family_households;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  if v_name is null or char_length(v_name) > 120 then
+    raise exception 'Household name is required (1-120 characters)' using errcode = '22023';
+  end if;
+  if not public.user_has_active_elite_entitlement(v_uid) then
+    raise exception 'Elite membership required to create a family household' using errcode = '42501';
+  end if;
+  if exists (select 1 from public.family_households h where h.owner_user_id = v_uid) then
+    raise exception 'You already own a household' using errcode = '23505';
+  end if;
+
+  insert into public.family_households (name, owner_user_id)
+  values (v_name, v_uid)
+  returning * into v_row;
+
+  insert into public.family_household_members (
+    household_id, user_id, role,
+    can_view_shared, can_edit_shared, can_mark_paid, can_ping, status
+  ) values (
+    v_row.id, v_uid, 'owner',
+    true, true, true, true, 'active'
+  );
+
+  return v_row;
+end;
+$$;
+
+revoke all on function public.create_family_household(text) from public;
+grant execute on function public.create_family_household(text) to authenticated;
+grant execute on function public.create_family_household(text) to service_role;
+
+-- Atomic invitation accept: validates email/token/expiry/status; single-use; FOR UPDATE.
+create or replace function public.accept_family_household_invitation(p_token_hash text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text;
+  v_invite public.family_household_invitations%rowtype;
+  v_member_id uuid;
+  v_consumed text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  if p_token_hash is null or char_length(p_token_hash) < 32 then
+    raise exception 'Invalid invitation token' using errcode = '22023';
+  end if;
+
+  select lower(coalesce(u.email, '')) into v_email
+  from auth.users u
+  where u.id = v_uid;
+  if v_email is null or v_email = '' then
+    raise exception 'Account email required' using errcode = '22023';
+  end if;
+
+  select *
+  into v_invite
+  from public.family_household_invitations i
+  where i.token_hash = p_token_hash
+  for update;
+
+  if not found then
+    raise exception 'Invitation not found' using errcode = 'P0002';
+  end if;
+  if v_invite.status is distinct from 'pending' then
+    raise exception 'Invitation is %', v_invite.status using errcode = '23505';
+  end if;
+  if v_invite.expires_at < now() then
+    update public.family_household_invitations
+      set status = 'expired'
+      where id = v_invite.id and status = 'pending';
+    raise exception 'Invitation expired' using errcode = '22023';
+  end if;
+  if lower(trim(v_invite.email)) is distinct from v_email then
+    raise exception 'Sign in with the invited email address to accept' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.family_households h where h.id = v_invite.household_id) then
+    raise exception 'Household not found' using errcode = 'P0002';
+  end if;
+
+  select m.id into v_member_id
+  from public.family_household_members m
+  where m.household_id = v_invite.household_id
+    and m.user_id = v_uid
+  for update;
+
+  if v_member_id is not null then
+    update public.family_household_members
+    set
+      status = 'active',
+      removed_at = null,
+      role = 'member',
+      can_view_shared = true,
+      can_edit_shared = false,
+      can_mark_paid = true,
+      can_ping = false,
+      joined_at = now()
+    where id = v_member_id
+      and role is distinct from 'owner';
+  else
+    insert into public.family_household_members (
+      household_id, user_id, role,
+      can_view_shared, can_edit_shared, can_mark_paid, can_ping, status
+    ) values (
+      v_invite.household_id, v_uid, 'member',
+      true, false, true, false, 'active'
+    );
+  end if;
+
+  -- Overwrite hash with unguessable single-use value (raw invite token never stored).
+  v_consumed := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+
+  update public.family_household_invitations
+  set
+    status = 'accepted',
+    accepted_by = v_uid,
+    accepted_at = now(),
+    token_hash = v_consumed
+  where id = v_invite.id
+    and status = 'pending';
+
+  if not found then
+    raise exception 'Invitation already consumed' using errcode = '23505';
+  end if;
+
+  return v_invite.household_id;
+end;
+$$;
+
+revoke all on function public.accept_family_household_invitation(text) from public;
+grant execute on function public.accept_family_household_invitation(text) to authenticated;
+
+-- Member self-leave only (cannot reactivate; cannot change privileges).
+create or replace function public.leave_family_household(p_household_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_role text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  select m.role into v_role
+  from public.family_household_members m
+  where m.household_id = p_household_id
+    and m.user_id = v_uid
+    and m.status = 'active'
+  for update;
+  if v_role is null then
+    raise exception 'Not a household member' using errcode = 'P0002';
+  end if;
+  if v_role = 'owner' then
+    raise exception 'Owners cannot leave — transfer ownership or delete the household' using errcode = '22023';
+  end if;
+  update public.family_household_members
+  set status = 'removed', removed_at = now()
+  where household_id = p_household_id
+    and user_id = v_uid
+    and status = 'active';
+end;
+$$;
+
+revoke all on function public.leave_family_household(uuid) from public;
+grant execute on function public.leave_family_household(uuid) to authenticated;
+
+-- Recipients may only set read_at on their own notifications.
+create or replace function public.mark_family_notification_read(p_notification_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  update public.family_notifications
+  set read_at = coalesce(read_at, now())
+  where id = p_notification_id
+    and recipient_user_id = v_uid;
+  if not found then
+    raise exception 'Notification not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+revoke all on function public.mark_family_notification_read(uuid) from public;
+grant execute on function public.mark_family_notification_read(uuid) to authenticated;
+
+-- Freeze share identity columns after insert.
+create or replace function public.family_reminder_shares_protect_identity()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'UPDATE' then
+    if new.reminder_id is distinct from old.reminder_id
+      or new.household_id is distinct from old.household_id
+      or new.shared_by is distinct from old.shared_by then
+      raise exception 'reminder_id, household_id, and shared_by are immutable' using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists family_reminder_shares_protect_identity on public.family_reminder_shares;
+create trigger family_reminder_shares_protect_identity
+  before update on public.family_reminder_shares
+  for each row
+  execute function public.family_reminder_shares_protect_identity();
+
+-- Freeze member identity / privilege columns against non-definer direct updates.
+-- SECURITY DEFINER RPCs and service_role still pass (trigger runs as table owner in typical setups;
+-- we allow updates only when session role is service_role OR current_user owns the function path
+-- via a GUC set by our definer functions).
+create or replace function public.family_household_members_protect_privileges()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_bypass text := current_setting('fire_nepal.family_member_write', true);
+begin
+  if coalesce(v_bypass, '') = '1' then
+    return new;
+  end if;
+  -- service_role (PostgREST) bypass for trusted server workflows
+  if auth.role() = 'service_role' then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' then
+    if new.household_id is distinct from old.household_id
+      or new.user_id is distinct from old.user_id
+      or new.role is distinct from old.role
+      or new.can_view_shared is distinct from old.can_view_shared
+      or new.can_edit_shared is distinct from old.can_edit_shared
+      or new.can_mark_paid is distinct from old.can_mark_paid
+      or new.can_ping is distinct from old.can_ping
+      or new.status is distinct from old.status
+      or new.removed_at is distinct from old.removed_at then
+      raise exception 'Member privilege fields are not directly updatable' using errcode = '42501';
+    end if;
+  end if;
+  if tg_op = 'INSERT' then
+    if auth.role() is distinct from 'service_role' and coalesce(v_bypass, '') is distinct from '1' then
+      raise exception 'Direct member inserts are not allowed' using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists family_household_members_protect_privileges on public.family_household_members;
+create trigger family_household_members_protect_privileges
+  before insert or update on public.family_household_members
+  for each row
+  execute function public.family_household_members_protect_privileges();
+
+-- Allow SECURITY DEFINER RPCs to write members by setting a transaction-local GUC.
+create or replace function public.create_family_household(p_name text)
+returns public.family_households
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_name text := nullif(trim(coalesce(p_name, '')), '');
+  v_row public.family_households;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  if v_name is null or char_length(v_name) > 120 then
+    raise exception 'Household name is required (1-120 characters)' using errcode = '22023';
+  end if;
+  if not public.user_has_active_elite_entitlement(v_uid) then
+    raise exception 'Elite membership required to create a family household' using errcode = '42501';
+  end if;
+  if exists (select 1 from public.family_households h where h.owner_user_id = v_uid) then
+    raise exception 'You already own a household' using errcode = '23505';
+  end if;
+
+  perform set_config('fire_nepal.family_member_write', '1', true);
+
+  insert into public.family_households (name, owner_user_id)
+  values (v_name, v_uid)
+  returning * into v_row;
+
+  insert into public.family_household_members (
+    household_id, user_id, role,
+    can_view_shared, can_edit_shared, can_mark_paid, can_ping, status
+  ) values (
+    v_row.id, v_uid, 'owner',
+    true, true, true, true, 'active'
+  );
+
+  return v_row;
+end;
+$$;
+
+create or replace function public.accept_family_household_invitation(p_token_hash text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text;
+  v_invite public.family_household_invitations%rowtype;
+  v_member public.family_household_members%rowtype;
+  v_consumed text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  if p_token_hash is null or char_length(p_token_hash) < 32 then
+    raise exception 'Invalid invitation token' using errcode = '22023';
+  end if;
+
+  select lower(coalesce(u.email, '')) into v_email
+  from auth.users u
+  where u.id = v_uid;
+  if v_email is null or v_email = '' then
+    raise exception 'Account email required' using errcode = '22023';
+  end if;
+
+  select *
+  into v_invite
+  from public.family_household_invitations i
+  where i.token_hash = p_token_hash
+  for update;
+
+  if not found then
+    raise exception 'Invitation not found' using errcode = 'P0002';
+  end if;
+  if v_invite.status is distinct from 'pending' then
+    raise exception 'Invitation is %', v_invite.status using errcode = '23505';
+  end if;
+  if v_invite.expires_at < now() then
+    update public.family_household_invitations
+      set status = 'expired'
+      where id = v_invite.id and status = 'pending';
+    raise exception 'Invitation expired' using errcode = '22023';
+  end if;
+  if lower(trim(v_invite.email)) is distinct from v_email then
+    raise exception 'Sign in with the invited email address to accept' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.family_households h where h.id = v_invite.household_id) then
+    raise exception 'Household not found' using errcode = 'P0002';
+  end if;
+
+  perform set_config('fire_nepal.family_member_write', '1', true);
+
+  select * into v_member
+  from public.family_household_members m
+  where m.household_id = v_invite.household_id
+    and m.user_id = v_uid
+  for update;
+
+  if found then
+    if v_member.role = 'owner' then
+      raise exception 'Owner membership cannot be altered via invitation' using errcode = '42501';
+    end if;
+    update public.family_household_members
+    set
+      status = 'active',
+      removed_at = null,
+      role = 'member',
+      can_view_shared = true,
+      can_edit_shared = false,
+      can_mark_paid = true,
+      can_ping = false,
+      joined_at = now()
+    where id = v_member.id;
+  else
+    insert into public.family_household_members (
+      household_id, user_id, role,
+      can_view_shared, can_edit_shared, can_mark_paid, can_ping, status
+    ) values (
+      v_invite.household_id, v_uid, 'member',
+      true, false, true, false, 'active'
+    );
+  end if;
+
+  -- Overwrite hash with unguessable single-use value (raw invite token never stored).
+  v_consumed := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+
+  update public.family_household_invitations
+  set
+    status = 'accepted',
+    accepted_by = v_uid,
+    accepted_at = now(),
+    token_hash = v_consumed
+  where id = v_invite.id
+    and status = 'pending';
+
+  if not found then
+    raise exception 'Invitation already consumed' using errcode = '23505';
+  end if;
+
+  return v_invite.household_id;
+end;
+$$;
+
+create or replace function public.leave_family_household(p_household_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_role text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  select m.role into v_role
+  from public.family_household_members m
+  where m.household_id = p_household_id
+    and m.user_id = v_uid
+    and m.status = 'active'
+  for update;
+  if v_role is null then
+    raise exception 'Not a household member' using errcode = 'P0002';
+  end if;
+  if v_role = 'owner' then
+    raise exception 'Owners cannot leave — transfer ownership or delete the household' using errcode = '22023';
+  end if;
+  perform set_config('fire_nepal.family_member_write', '1', true);
+  update public.family_household_members
+  set status = 'removed', removed_at = now()
+  where household_id = p_household_id
+    and user_id = v_uid
+    and status = 'active';
+end;
+$$;
+
 -- ---------------------------------------------------------------------------
--- Table grants (RLS still enforces row access for authenticated)
+-- Least-privilege grants
 -- ---------------------------------------------------------------------------
-grant select, insert, update, delete on table public.family_households to authenticated;
-grant select, insert, update, delete on table public.family_household_members to authenticated;
-grant select, insert, update, delete on table public.family_household_invitations to authenticated;
-grant select, insert, update, delete on table public.family_reminder_shares to authenticated;
-grant select, update on table public.family_notifications to authenticated;
+revoke all on table public.family_households from public, anon, authenticated;
+revoke all on table public.family_household_members from public, anon, authenticated;
+revoke all on table public.family_household_invitations from public, anon, authenticated;
+revoke all on table public.family_reminder_shares from public, anon, authenticated;
+revoke all on table public.family_notifications from public, anon, authenticated;
+revoke all on table public.family_notification_deliveries from public, anon, authenticated;
+revoke all on table public.family_ping_batches from public, anon, authenticated;
+
+-- Authenticated: SELECT only (mutations via RPCs or service_role server workflows)
+grant select on table public.family_households to authenticated;
+grant select on table public.family_household_members to authenticated;
+grant select (
+  id, household_id, email, invited_by, status, expires_at,
+  accepted_by, accepted_at, revoked_at, created_at
+) on table public.family_household_invitations to authenticated;
+-- token_hash intentionally not granted to authenticated
+grant select on table public.family_reminder_shares to authenticated;
+grant select on table public.family_notifications to authenticated;
 grant select on table public.family_notification_deliveries to authenticated;
 grant select on table public.family_ping_batches to authenticated;
 
@@ -203,114 +779,66 @@ alter table public.family_notifications enable row level security;
 alter table public.family_notification_deliveries enable row level security;
 alter table public.family_ping_batches enable row level security;
 
--- Households: members can read; owners manage
+
+-- Households: active members / owner can read. No direct authenticated INSERT/UPDATE/DELETE.
 drop policy if exists family_households_select on public.family_households;
 create policy family_households_select on public.family_households for select
-  using (public.is_active_family_household_member(id, auth.uid()) or owner_user_id = auth.uid());
+  to authenticated
+  using (
+    owner_user_id = auth.uid()
+    or public.is_active_family_household_member(id, auth.uid())
+  );
 
-drop policy if exists family_households_insert on public.family_households;
-create policy family_households_insert on public.family_households for insert
-  with check (owner_user_id = auth.uid());
-
-drop policy if exists family_households_update on public.family_households;
-create policy family_households_update on public.family_households for update
-  using (owner_user_id = auth.uid())
-  with check (owner_user_id = auth.uid());
-
-drop policy if exists family_households_delete on public.family_households;
-create policy family_households_delete on public.family_households for delete
-  using (owner_user_id = auth.uid());
-
--- Members: visible to household members; inserts/updates via owner (API may use service role for accept)
+-- Members: visible to household peers or self (including removed self for transparency).
 drop policy if exists family_household_members_select on public.family_household_members;
 create policy family_household_members_select on public.family_household_members for select
-  using (public.is_active_family_household_member(household_id, auth.uid()) or user_id = auth.uid());
-
-drop policy if exists family_household_members_insert on public.family_household_members;
-create policy family_household_members_insert on public.family_household_members for insert
-  with check (
-    exists (
-      select 1 from public.family_households h
-      where h.id = household_id and h.owner_user_id = auth.uid()
-    )
-    or user_id = auth.uid()
-  );
-
-drop policy if exists family_household_members_update on public.family_household_members;
-create policy family_household_members_update on public.family_household_members for update
+  to authenticated
   using (
-    exists (
-      select 1 from public.family_households h
-      where h.id = household_id and h.owner_user_id = auth.uid()
-    )
-    or user_id = auth.uid()
+    user_id = auth.uid()
+    or public.is_active_family_household_member(household_id, auth.uid())
   );
 
--- Invitations: household members can list; owner creates/revokes; invitee can read pending by email match handled in API with service role
+-- Invitations: household members / inviter can list (token_hash not selectable via grants).
 drop policy if exists family_household_invitations_select on public.family_household_invitations;
 create policy family_household_invitations_select on public.family_household_invitations for select
+  to authenticated
   using (
-    public.is_active_family_household_member(household_id, auth.uid())
-    or invited_by = auth.uid()
+    invited_by = auth.uid()
+    or public.is_active_family_household_member(household_id, auth.uid())
   );
 
-drop policy if exists family_household_invitations_insert on public.family_household_invitations;
-create policy family_household_invitations_insert on public.family_household_invitations for insert
-  with check (
-    exists (
-      select 1 from public.family_households h
-      where h.id = household_id and h.owner_user_id = auth.uid()
-    )
-  );
-
-drop policy if exists family_household_invitations_update on public.family_household_invitations;
-create policy family_household_invitations_update on public.family_household_invitations for update
-  using (
-    exists (
-      select 1 from public.family_households h
-      where h.id = household_id and h.owner_user_id = auth.uid()
-    )
-  );
-
--- Reminder shares: household members can read active shares; owner (shared_by / household owner) manages
+-- Shares: active shares visible to members with can_view_shared; sharer can always see own rows.
 drop policy if exists family_reminder_shares_select on public.family_reminder_shares;
 create policy family_reminder_shares_select on public.family_reminder_shares for select
-  using (public.is_active_family_household_member(household_id, auth.uid()) or shared_by = auth.uid());
-
-drop policy if exists family_reminder_shares_insert on public.family_reminder_shares;
-create policy family_reminder_shares_insert on public.family_reminder_shares for insert
-  with check (
+  to authenticated
+  using (
     shared_by = auth.uid()
-    and exists (
-      select 1 from public.family_households h
-      where h.id = household_id and h.owner_user_id = auth.uid()
-    )
-    and exists (
-      select 1 from public.scheduled_reminders r
-      where r.id = reminder_id and r.user_id = auth.uid()
+    or (
+      revoked_at is null
+      and public.is_active_family_household_member(household_id, auth.uid())
+      and exists (
+        select 1
+        from public.family_household_members m
+        where m.household_id = family_reminder_shares.household_id
+          and m.user_id = auth.uid()
+          and m.status = 'active'
+          and m.can_view_shared = true
+      )
     )
   );
 
-drop policy if exists family_reminder_shares_update on public.family_reminder_shares;
-create policy family_reminder_shares_update on public.family_reminder_shares for update
-  using (shared_by = auth.uid() or exists (
-    select 1 from public.family_households h
-    where h.id = household_id and h.owner_user_id = auth.uid()
-  ));
-
--- Notifications: recipient only
+-- Notifications: recipient only; no direct UPDATE (use mark_family_notification_read).
 drop policy if exists family_notifications_select on public.family_notifications;
 create policy family_notifications_select on public.family_notifications for select
+  to authenticated
   using (recipient_user_id = auth.uid());
 
 drop policy if exists family_notifications_update on public.family_notifications;
-create policy family_notifications_update on public.family_notifications for update
-  using (recipient_user_id = auth.uid())
-  with check (recipient_user_id = auth.uid());
+-- intentionally no authenticated UPDATE policy
 
--- Deliveries: visible if user owns the parent notification
 drop policy if exists family_notification_deliveries_select on public.family_notification_deliveries;
 create policy family_notification_deliveries_select on public.family_notification_deliveries for select
+  to authenticated
   using (
     exists (
       select 1 from public.family_notifications n
@@ -318,15 +846,32 @@ create policy family_notification_deliveries_select on public.family_notificatio
     )
   );
 
--- Ping batches: household members can read
 drop policy if exists family_ping_batches_select on public.family_ping_batches;
 create policy family_ping_batches_select on public.family_ping_batches for select
-  using (public.is_active_family_household_member(household_id, auth.uid()) or actor_user_id = auth.uid());
+  to authenticated
+  using (
+    actor_user_id = auth.uid()
+    or public.is_active_family_household_member(household_id, auth.uid())
+  );
+
+-- Drop legacy permissive policies if re-applying on a dirty database.
+drop policy if exists family_households_insert on public.family_households;
+drop policy if exists family_households_update on public.family_households;
+drop policy if exists family_households_delete on public.family_households;
+drop policy if exists family_household_members_insert on public.family_household_members;
+drop policy if exists family_household_members_update on public.family_household_members;
+drop policy if exists family_household_invitations_insert on public.family_household_invitations;
+drop policy if exists family_household_invitations_update on public.family_household_invitations;
+drop policy if exists family_reminder_shares_insert on public.family_reminder_shares;
+drop policy if exists family_reminder_shares_update on public.family_reminder_shares;
 
 comment on table public.family_reminder_shares is
   'Explicit opt-in share of a scheduled_reminders row to a household. shared_with_family alone does not grant access.';
 comment on table public.family_ping_batches is
   'Manual Notify Family Members batches with idempotency and delivery summary.';
+comment on function public.create_family_household(text) is
+  'Creates household + owner membership atomically. Enforces active Elite entitlement from user_profiles.';
+comment on function public.accept_family_household_invitation(text) is
+  'Atomically accepts a pending invite by token hash with FOR UPDATE; single-use consumption.';
 
--- Refresh PostgREST schema cache so new tables are visible immediately.
 notify pgrst, 'reload schema';

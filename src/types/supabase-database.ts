@@ -2469,6 +2469,36 @@ export type Database = {
         Args: { month_ym: string };
         Returns: string;
       };
+      create_family_household: {
+        Args: { p_name: string };
+        Returns: {
+          id: string;
+          name: string;
+          owner_user_id: string;
+          created_at: string;
+          updated_at: string;
+        };
+      };
+      accept_family_household_invitation: {
+        Args: { p_token_hash: string };
+        Returns: string;
+      };
+      leave_family_household: {
+        Args: { p_household_id: string };
+        Returns: undefined;
+      };
+      mark_family_notification_read: {
+        Args: { p_notification_id: string };
+        Returns: undefined;
+      };
+      is_active_family_household_member: {
+        Args: { p_household_id: string; p_user_id: string };
+        Returns: boolean;
+      };
+      user_has_active_elite_entitlement: {
+        Args: { p_user_id: string };
+        Returns: boolean;
+      };
     };
     Enums: Record<string, never>;
   };

@@ -60,12 +60,8 @@ export async function PATCH(request: Request) {
   if (!id) return bad("id required");
   try {
     const sb = await createServerSupabaseClient();
-    const user = await requireUser(sb);
-    const { error } = await sb
-      .from("family_notifications")
-      .update({ read_at: new Date().toISOString() })
-      .eq("id", id)
-      .eq("recipient_user_id", user.id);
+    await requireUser(sb);
+    const { error } = await sb.rpc("mark_family_notification_read", { p_notification_id: id });
     if (error) {
       const msg = formatFamilyHouseholdDbError(error.message);
       return bad(msg, isFamilyHouseholdSchemaMissingError(error.message) ? 503 : 500);

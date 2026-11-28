@@ -1,4 +1,3 @@
-import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getMembershipByUserId } from "@/services/membership-service";
 import { isResendApiKeyConfigured, resolveResendFromAddress, sendEmailViaResend } from "@/lib/resend-api";
@@ -103,6 +102,13 @@ export async function requireUser(sb: Sb): Promise<{ id: string; email: string }
   return { id: data.user.id, email };
 }
 
+
+function requireServiceRole(): Sb {
+  const admin = createSupabaseServiceRoleClient();
+  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
+  return admin;
+}
+
 export async function assertOwnerElite(sb: Sb, userId: string): Promise<void> {
   const membership = await getMembershipByUserId(sb, userId);
   const gate = ownerMayManageFamilyReminders(membership);
@@ -141,24 +147,22 @@ export async function createHousehold(sb: Sb, userId: string, name: string): Pro
     });
   }
 
-  const { data, error } = await sb
-    .from("family_households")
-    .insert({ name: trimmed, owner_user_id: userId })
-    .select("*")
-    .single();
-  if (error) throwFamilyHouseholdDbError(error.message);
-
-  const { error: memErr } = await sb.from("family_household_members").insert({
-    household_id: data.id,
-    user_id: userId,
-    role: "owner",
-    can_view_shared: true,
-    can_edit_shared: true,
-    can_mark_paid: true,
-    can_ping: true,
-    status: "active",
-  });
-  if (memErr) throwFamilyHouseholdDbError(memErr.message);
+  // DB RPC re-checks Elite entitlement and creates owner membership atomically.
+  const { data, error } = await sb.rpc("create_family_household", { p_name: trimmed });
+  if (error) {
+    const msg = error.message || "";
+    if (/already own a household|duplicate|23505/i.test(msg)) {
+      throw Object.assign(new Error("You already own a household. Manage members from Family Workspace."), {
+        status: 409,
+      });
+    }
+    if (/Elite membership required/i.test(msg)) {
+      throw Object.assign(new Error(msg), { status: 403 });
+    }
+    throwFamilyHouseholdDbError(msg);
+  }
+  if (!data) throw Object.assign(new Error("Household create failed"), { status: 500 });
+  void userId;
   return mapHousehold(data as never);
 }
 
@@ -201,7 +205,8 @@ export async function createInvitation(
 
   const { raw, hash } = generateInviteToken();
   const expiresAt = new Date(Date.now() + FAMILY_INVITE_TTL_MS).toISOString();
-  const { data, error } = await sb
+  const admin = requireServiceRole();
+  const { data, error } = await admin
     .from("family_household_invitations")
     .insert({
       household_id: input.householdId,
@@ -211,9 +216,10 @@ export async function createInvitation(
       status: "pending",
       expires_at: expiresAt,
     })
-    .select("*")
+    .select("id,household_id,email,invited_by,status,expires_at,accepted_by,accepted_at,revoked_at,created_at")
     .single();
   if (error) throwFamilyHouseholdDbError(error.message);
+  void sb;
 
   const acceptUrl = buildFamilyInviteAcceptUrl(raw, input.origin);
   let emailSent = false;
@@ -245,89 +251,35 @@ export async function acceptInvitation(
   userClient: Sb,
   input: { rawToken: string; userId: string; userEmail: string },
 ): Promise<{ householdId: string }> {
-  const admin = createSupabaseServiceRoleClient();
-  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
-
+  void input.userId;
+  void input.userEmail;
   const hash = hashInviteToken(input.rawToken);
-  const { data: invite, error } = await admin
-    .from("family_household_invitations")
-    .select("*")
-    .eq("token_hash", hash)
-    .maybeSingle();
-  if (error) throwFamilyHouseholdDbError(error.message);
-  if (!invite) throw Object.assign(new Error("Invitation not found"), { status: 404 });
-  if (invite.status !== "pending") {
-    throw Object.assign(new Error(`Invitation is ${invite.status}`), { status: 409 });
-  }
-  if (new Date(invite.expires_at).getTime() < Date.now()) {
-    await admin
-      .from("family_household_invitations")
-      .update({ status: "expired" })
-      .eq("id", invite.id);
-    throw Object.assign(new Error("Invitation expired"), { status: 410 });
-  }
-  if (normalizeInviteEmail(String(invite.email)) !== normalizeInviteEmail(input.userEmail)) {
-    throw Object.assign(new Error("Sign in with the invited email address to accept"), { status: 403 });
-  }
-
-  const householdId = String(invite.household_id);
-  const { data: existing } = await admin
-    .from("family_household_members")
-    .select("*")
-    .eq("household_id", householdId)
-    .eq("user_id", input.userId)
-    .maybeSingle();
-
-  if (existing) {
-    if (existing.status === "removed") {
-      const { error: reErr } = await admin
-        .from("family_household_members")
-        .update({
-          status: "active",
-          removed_at: null,
-          role: "member",
-          can_view_shared: true,
-          can_edit_shared: false,
-          can_mark_paid: true,
-          can_ping: false,
-          joined_at: new Date().toISOString(),
-        })
-        .eq("id", existing.id);
-      if (reErr) throwFamilyHouseholdDbError(reErr.message);
+  // Atomic DB RPC: email match, expiry, pending status, FOR UPDATE, single-use consume.
+  const { data, error } = await userClient.rpc("accept_family_household_invitation", {
+    p_token_hash: hash,
+  });
+  if (error) {
+    const msg = error.message || "";
+    if (/not found|P0002/i.test(msg)) throw Object.assign(new Error("Invitation not found"), { status: 404 });
+    if (/expired/i.test(msg)) throw Object.assign(new Error("Invitation expired"), { status: 410 });
+    if (/invited email/i.test(msg)) {
+      throw Object.assign(new Error("Sign in with the invited email address to accept"), { status: 403 });
     }
-  } else {
-    const { error: insErr } = await admin.from("family_household_members").insert({
-      household_id: householdId,
-      user_id: input.userId,
-      role: "member",
-      can_view_shared: true,
-      can_edit_shared: false,
-      can_mark_paid: true,
-      can_ping: false,
-      status: "active",
-    });
-    if (insErr) throwFamilyHouseholdDbError(insErr.message);
+    if (/already consumed|Invitation is /i.test(msg)) {
+      throw Object.assign(new Error(msg.includes("Invitation is") ? msg : "Invitation already used"), {
+        status: 409,
+      });
+    }
+    throwFamilyHouseholdDbError(msg);
   }
-
-  const { error: upErr } = await admin
-    .from("family_household_invitations")
-    .update({
-      status: "accepted",
-      accepted_by: input.userId,
-      accepted_at: new Date().toISOString(),
-      token_hash: createHash("sha256").update(`${hash}:consumed:${randomUUID()}`).digest("hex"),
-    })
-    .eq("id", invite.id)
-    .eq("status", "pending");
-  if (upErr) throwFamilyHouseholdDbError(upErr.message);
-
-  void userClient;
-  return { householdId };
+  if (!data) throw Object.assign(new Error("Accept failed"), { status: 500 });
+  return { householdId: String(data) };
 }
 
 export async function revokeInvitation(sb: Sb, householdId: string, inviteId: string, ownerUserId: string) {
   await requireOwnedHousehold(sb, householdId, ownerUserId);
-  const { error } = await sb
+  const admin = requireServiceRole();
+  const { error } = await admin
     .from("family_household_invitations")
     .update({ status: "revoked", revoked_at: new Date().toISOString() })
     .eq("id", inviteId)
@@ -349,7 +301,8 @@ export async function removeMember(sb: Sb, householdId: string, memberId: string
   if (member.role === "owner" || member.user_id === ownerUserId) {
     throw Object.assign(new Error("Cannot remove the household owner"), { status: 400 });
   }
-  const { error: upErr } = await sb
+  const admin = requireServiceRole();
+  const { error: upErr } = await admin
     .from("family_household_members")
     .update({ status: "removed", removed_at: new Date().toISOString() })
     .eq("id", memberId);
@@ -364,10 +317,8 @@ export async function leaveHousehold(sb: Sb, householdId: string, userId: string
       status: 400,
     });
   }
-  const { error } = await sb
-    .from("family_household_members")
-    .update({ status: "removed", removed_at: new Date().toISOString() })
-    .eq("id", membership.id);
+  void userId;
+  const { error } = await sb.rpc("leave_family_household", { p_household_id: householdId });
   if (error) throwFamilyHouseholdDbError(error.message);
 }
 
@@ -404,7 +355,8 @@ export async function shareReminderWithHousehold(
   if (rErr) throwFamilyHouseholdDbError(rErr.message);
   if (!reminder) throw Object.assign(new Error("Reminder not found"), { status: 404 });
 
-  const { data: existing } = await sb
+  const admin = requireServiceRole();
+  const { data: existing } = await admin
     .from("family_reminder_shares")
     .select("*")
     .eq("reminder_id", input.reminderId)
@@ -412,14 +364,13 @@ export async function shareReminderWithHousehold(
     .maybeSingle();
 
   if (existing) {
-    const { data, error } = await sb
+    const { data, error } = await admin
       .from("family_reminder_shares")
       .update({
         revoked_at: null,
         can_edit: input.canEdit === true,
         can_mark_paid: input.canMarkPaid !== false,
         auto_notify_family: input.autoNotifyFamily === true,
-        shared_by: input.userId,
         shared_at: new Date().toISOString(),
       })
       .eq("id", existing.id)
@@ -436,7 +387,7 @@ export async function shareReminderWithHousehold(
     return mapShare(data as never);
   }
 
-  const { data, error } = await sb
+  const { data, error } = await admin
     .from("family_reminder_shares")
     .insert({
       reminder_id: input.reminderId,
@@ -464,7 +415,8 @@ export async function revokeReminderShare(
   input: { userId: string; householdId: string; shareId: string },
 ): Promise<void> {
   await requireOwnedHousehold(sb, input.householdId, input.userId);
-  const { data: share, error } = await sb
+  const admin = requireServiceRole();
+  const { data: share, error } = await admin
     .from("family_reminder_shares")
     .select("*")
     .eq("id", input.shareId)
@@ -473,13 +425,13 @@ export async function revokeReminderShare(
   if (error) throwFamilyHouseholdDbError(error.message);
   if (!share) throw Object.assign(new Error("Share not found"), { status: 404 });
 
-  const { error: upErr } = await sb
+  const { error: upErr } = await admin
     .from("family_reminder_shares")
     .update({ revoked_at: new Date().toISOString() })
     .eq("id", input.shareId);
   if (upErr) throwFamilyHouseholdDbError(upErr.message);
 
-  const { count } = await sb
+  const { count } = await admin
     .from("family_reminder_shares")
     .select("id", { count: "exact", head: true })
     .eq("reminder_id", share.reminder_id)
@@ -696,7 +648,8 @@ export async function sendFamilyNotify(
   const key = input.idempotencyKey.trim().slice(0, 128);
   if (!key) throw Object.assign(new Error("idempotencyKey required"), { status: 400 });
 
-  const { data: prior } = await sb
+  const adminEarly = requireServiceRole();
+  const { data: prior } = await adminEarly
     .from("family_ping_batches")
     .select("*")
     .eq("idempotency_key", key)
@@ -718,7 +671,7 @@ export async function sendFamilyNotify(
   } catch (e) {
     const err = e as Error & { status?: number };
     if (err.status === 429) {
-      await sb.from("family_ping_batches").upsert(
+      await adminEarly.from("family_ping_batches").upsert(
         {
           household_id: input.householdId,
           actor_user_id: input.actorUserId,
@@ -760,8 +713,7 @@ export async function sendFamilyNotify(
     };
   }
 
-  const admin = createSupabaseServiceRoleClient();
-  if (!admin) throw Object.assign(new Error("Server misconfigured"), { status: 503 });
+  const admin = adminEarly;
 
   const workspaceUrl = buildFamilyWorkspaceUrl(input.householdId, input.origin);
   const emailBuilt = buildFamilyPingEmail({
