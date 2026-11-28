@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   History,
+  Pencil,
   Plus,
   Sparkles,
   Trash2,
@@ -68,6 +69,32 @@ function defaultForm(emailFallback: string): Omit<Reminder, "id" | "createdAt"> 
   };
 }
 
+function reminderToForm(r: Reminder): Omit<Reminder, "id" | "createdAt"> {
+  return {
+    title: r.title,
+    reminderType: r.reminderType,
+    amountNpr: r.amountNpr,
+    dueDate: r.dueDate,
+    dueTime: r.dueTime,
+    timezone: r.timezone,
+    email: r.email,
+    repeatFrequency: r.repeatFrequency,
+    notify7DaysBefore: r.notify7DaysBefore,
+    notify3DaysBefore: r.notify3DaysBefore,
+    notify1DayBefore: r.notify1DayBefore,
+    notifyAtDueTime: r.notifyAtDueTime,
+    notifyOverdue: r.notifyOverdue,
+    sharedWithFamily: r.sharedWithFamily,
+    notes: r.notes ?? "",
+  };
+}
+
+function normalizeFormDueTime(raw: string): string {
+  const tm = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(raw.trim());
+  if (!tm) return "09:00";
+  return `${String(Math.min(23, Math.max(0, Number.parseInt(tm[1], 10)))).padStart(2, "0")}:${String(Math.min(59, Math.max(0, Number.parseInt(tm[2], 10)))).padStart(2, "0")}`;
+}
+
 function toScheduleShape(r: Reminder): ScheduledReminderShape {
   return {
     dueDate: r.dueDate,
@@ -98,6 +125,7 @@ export function SmartRemindersDashboard() {
     refreshCloudReminders,
     markReminderPaid,
     addReminder,
+    updateReminder,
     deleteReminder,
     dismissNotification,
     markNotificationRead,
@@ -107,8 +135,11 @@ export function SmartRemindersDashboard() {
   } = useSmartReminders();
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [formSaving, setFormSaving] = useState(false);
   const [form, setForm] = useState(() => defaultForm(user?.email ?? ""));
   const [historyOpen, setHistoryOpen] = useState(true);
+  const isEditing = editingId != null;
 
   const now = new Date();
   const upcomingWithin = store.settings.upcomingWithinDays;
@@ -143,22 +174,47 @@ export function SmartRemindersDashboard() {
       ? "Signed in · reminders sync to Supabase. Vercel cron + Resend send at the times you pick."
       : "Local workspace — sign in with Supabase on production to sync reminders and enable automated emails.";
 
+  const closeSheet = () => {
+    setSheetOpen(false);
+    setEditingId(null);
+    setForm(defaultForm(user?.email ?? ""));
+  };
+
+  const openCreateSheet = () => {
+    setEditingId(null);
+    setForm(defaultForm(user?.email ?? ""));
+    setSheetOpen(true);
+  };
+
+  const openEditSheet = (r: Reminder) => {
+    setEditingId(r.id);
+    setForm(reminderToForm(r));
+    setSheetOpen(true);
+  };
+
   const onSubmit = async () => {
     if (!form.title.trim()) return;
     if (!form.email.trim() || !form.email.includes("@")) return;
-    const tm = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(form.dueTime.trim());
-    const dueTime =
-      tm != null
-        ? `${String(Math.min(23, Math.max(0, Number.parseInt(tm[1], 10)))).padStart(2, "0")}:${String(Math.min(59, Math.max(0, Number.parseInt(tm[2], 10)))).padStart(2, "0")}`
-        : "09:00";
-    await addReminder({
+    const dueTime = normalizeFormDueTime(form.dueTime);
+    const payload = {
       ...form,
       dueTime,
       title: form.title.trim(),
-      notes: form.notes?.trim() ? form.notes.trim() : undefined,
-    });
-    setForm(defaultForm(user?.email ?? ""));
-    setSheetOpen(false);
+      notes: form.notes?.trim() ? form.notes.trim() : "",
+    };
+    setFormSaving(true);
+    try {
+      if (editingId) {
+        const ok = await updateReminder(editingId, payload);
+        if (!ok) return;
+        closeSheet();
+        return;
+      }
+      await addReminder(payload);
+      closeSheet();
+    } finally {
+      setFormSaving(false);
+    }
   };
 
   if (!hydrated) {
@@ -246,10 +302,7 @@ export function SmartRemindersDashboard() {
         <section className="flex flex-col flex-wrap gap-2 sm:flex-row sm:items-center">
           <button
             type="button"
-            onClick={() => {
-              setForm(defaultForm(user?.email ?? ""));
-              setSheetOpen(true);
-            }}
+            onClick={openCreateSheet}
             className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-lime-400 px-4 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition hover:brightness-110 active:scale-[0.99] sm:flex-none"
           >
             <Plus size={18} />
@@ -441,24 +494,36 @@ export function SmartRemindersDashboard() {
                     </p>
                     <p className="mt-1 text-[11px] font-bold text-emerald-800/90 dark:text-emerald-200/85">Next email: {nextLabel}</p>
                   </div>
-                  <div className="flex flex-wrap gap-2 sm:justify-end">
+                  <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
                     <button
                       type="button"
                       onClick={() => void markReminderPaid(r.id)}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 text-xs font-black text-emerald-50 transition hover:bg-emerald-500/15 active:scale-[0.99]"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-2 text-[11px] font-black text-emerald-50 transition hover:bg-emerald-500/15 active:scale-[0.99] sm:gap-2 sm:px-4 sm:text-xs"
                     >
-                      <CheckCircle2 size={16} />
-                      Mark paid
+                      <CheckCircle2 size={16} className="shrink-0" />
+                      <span className="truncate">Mark Paid</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditSheet(r)}
+                      className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2 text-[11px] font-black transition active:scale-[0.99] sm:gap-2 sm:px-4 sm:text-xs ${
+                        light
+                          ? "border-emerald-300/80 bg-emerald-50/80 text-emerald-950 hover:bg-emerald-50"
+                          : "border-emerald-400/25 bg-emerald-500/10 text-emerald-50 hover:bg-emerald-500/15"
+                      }`}
+                    >
+                      <Pencil size={16} className="shrink-0" />
+                      <span className="truncate">Edit</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void deleteReminder(r.id)}
-                      className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-4 text-xs font-black transition active:scale-[0.99] ${
+                      className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2 text-[11px] font-black transition active:scale-[0.99] sm:gap-2 sm:px-4 sm:text-xs ${
                         light ? "border-slate-200/90 text-slate-800 hover:bg-slate-50" : "border-white/10 text-zinc-200 hover:bg-white/[0.06]"
                       }`}
                     >
-                      <Trash2 size={16} />
-                      Delete
+                      <Trash2 size={16} className="shrink-0" />
+                      <span className="truncate">Delete</span>
                     </button>
                   </div>
                 </div>
@@ -525,7 +590,7 @@ export function SmartRemindersDashboard() {
 
       {sheetOpen ? (
         <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center sm:p-4">
-          <button type="button" className="absolute inset-0 bg-black/60 backdrop-blur-sm" aria-label="Close" onClick={() => setSheetOpen(false)} />
+          <button type="button" className="absolute inset-0 bg-black/60 backdrop-blur-sm" aria-label="Close" onClick={closeSheet} />
           <div
             role="dialog"
             aria-modal="true"
@@ -538,14 +603,21 @@ export function SmartRemindersDashboard() {
               <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300/80 dark:bg-white/15 sm:hidden" />
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-700/90 dark:text-emerald-300/75">Create</p>
+                  <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-700/90 dark:text-emerald-300/75">
+                    {isEditing ? "Edit" : "Create"}
+                  </p>
                   <h3 id="smart-reminder-sheet-title" className="text-lg font-black text-slate-900 dark:text-white">
-                    New reminder
+                    {isEditing ? "Edit reminder" : "New reminder"}
                   </h3>
+                  {isEditing ? (
+                    <p className="mt-1 text-[11px] font-semibold leading-snug text-slate-600 dark:text-zinc-400">
+                      Saving updates this reminder in place. Schedule fields resync Next Email; paid history stays unchanged.
+                    </p>
+                  ) : null}
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSheetOpen(false)}
+                  onClick={closeSheet}
                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border transition ${
                     light ? "border-slate-200/80 text-slate-800 hover:bg-slate-50" : "border-white/10 text-zinc-200 hover:bg-white/[0.06]"
                   }`}
@@ -768,6 +840,9 @@ export function SmartRemindersDashboard() {
                   />
                   Share with family
                 </label>
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                  {form.sharedWithFamily ? "Family classification · visible on the family board" : "Personal classification · only you"}
+                </span>
               </div>
               </div>
             </div>
@@ -779,13 +854,28 @@ export function SmartRemindersDashboard() {
                   : "border-white/[0.08] bg-[#030806]/95 backdrop-blur-md supports-[backdrop-filter]:bg-[#030806]/85"
               }`}
             >
-              <button
-                type="button"
-                onClick={onSubmit}
-                className="inline-flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-emerald-500 to-lime-400 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition hover:brightness-110 active:scale-[0.99]"
-              >
-                Save reminder
-              </button>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={formSaving}
+                  onClick={() => void onSubmit()}
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-2xl bg-gradient-to-r from-emerald-500 to-lime-400 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition hover:brightness-110 active:scale-[0.99] disabled:opacity-60"
+                >
+                  {formSaving ? "Saving…" : isEditing ? "Save Changes" : "Save reminder"}
+                </button>
+                <button
+                  type="button"
+                  disabled={formSaving}
+                  onClick={closeSheet}
+                  className={`inline-flex min-h-[48px] items-center justify-center rounded-2xl border px-5 text-sm font-black transition active:scale-[0.99] disabled:opacity-60 sm:min-w-[7.5rem] ${
+                    light
+                      ? "border-slate-200/90 bg-white text-slate-800 hover:bg-slate-50"
+                      : "border-white/10 bg-black/25 text-zinc-100 hover:bg-white/[0.06]"
+                  }`}
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </div>
         </div>
