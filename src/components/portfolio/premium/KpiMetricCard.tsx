@@ -61,12 +61,15 @@ export function KpiMetricCard({
   const trendText = deltaLabel ?? (hasProgress ? "Progress line" : "Live portfolio snapshot");
 
   const kpiLabelClass = light
-    ? "min-w-0 font-bold uppercase leading-[1.08] tracking-[0.14em] text-teal-800 sm:tracking-[0.16em]"
-    : "min-w-0 font-bold uppercase leading-[1.08] tracking-[0.14em] fn-txt-muted sm:tracking-[0.16em]";
+    ? "min-w-0 font-semibold uppercase leading-[1.15] tracking-[0.08em] text-teal-800 sm:tracking-[0.1em]"
+    : "min-w-0 font-semibold uppercase leading-[1.15] tracking-[0.08em] fn-txt-muted sm:tracking-[0.1em]";
+  // Scale down on narrow 2-col cards so long NPR figures stay on one line (≥320px).
   const kpiValueClass = light
-    ? "min-w-0 whitespace-nowrap font-black leading-[1.02] tracking-[-0.035em] text-slate-900 text-[clamp(1.35rem,4.8vw,1.65rem)] sm:text-[1.65rem] lg:text-[1.85rem]"
-    : "min-w-0 whitespace-nowrap font-black leading-[1.02] tracking-[-0.035em] fn-txt-kpi text-[clamp(1.35rem,4.8vw,1.65rem)] sm:text-[1.65rem] lg:text-[1.85rem]";
-  const kpiMutedClass = light ? "min-w-0 font-semibold leading-snug text-slate-600" : "min-w-0 font-semibold leading-snug fn-txt-muted";
+    ? "min-w-0 whitespace-nowrap font-extrabold leading-[1.05] tracking-[-0.03em] text-slate-900 tabular-nums text-[13px] min-[360px]:text-[15px] min-[390px]:text-[16px] sm:text-[1.55rem] lg:text-[1.85rem]"
+    : "min-w-0 whitespace-nowrap font-extrabold leading-[1.05] tracking-[-0.03em] fn-txt-kpi tabular-nums text-[13px] min-[360px]:text-[15px] min-[390px]:text-[16px] sm:text-[1.55rem] lg:text-[1.85rem]";
+  const kpiMutedClass = light
+    ? "min-w-0 font-medium leading-snug text-slate-600"
+    : "min-w-0 font-medium leading-snug fn-txt-muted";
 
   const iconShell = light
     ? compact
@@ -90,7 +93,7 @@ export function KpiMetricCard({
           : "fn-txt-secondary";
 
   const trendRowClass = `inline-flex min-w-0 items-center gap-1 font-bold leading-snug ${trendColor} ${
-    compact ? "text-[10px] sm:text-[11px]" : "text-[11px]"
+    compact ? "text-[12px] sm:text-[13px]" : "text-[13px]"
   }`;
 
   return (
@@ -98,16 +101,16 @@ export function KpiMetricCard({
       clip={false}
       className={
         compact
-          ? "flex min-h-[148px] w-full min-w-0 p-3.5 sm:min-h-[152px] sm:h-[152px] lg:min-w-[240px] xl:h-[156px]"
-          : "flex min-h-[152px] w-full min-w-0 p-4 sm:h-[156px] lg:min-w-[240px] xl:h-[162px]"
+          ? "flex min-h-[158px] w-full min-w-0 p-3.5 sm:min-h-[164px] sm:h-auto lg:min-w-[240px] xl:min-h-[168px]"
+          : "flex min-h-[162px] w-full min-w-0 p-4 sm:h-auto lg:min-w-[240px] xl:min-h-[174px]"
       }
     >
       <div className="relative z-10 flex h-full flex-col">
         <div
           className={
             compact
-              ? "grid h-full grid-rows-[auto_minmax(2.65rem,1fr)_auto] gap-2"
-              : "grid h-full grid-rows-[auto_minmax(2.85rem,1fr)_auto] gap-2.5"
+              ? "grid h-full grid-rows-[auto_minmax(2.85rem,1fr)_auto] gap-2"
+              : "grid h-full grid-rows-[auto_minmax(3rem,1fr)_auto] gap-2.5"
           }
         >
           {/* Top: icon + full title. */}
@@ -119,7 +122,7 @@ export function KpiMetricCard({
                   strokeWidth={2}
                 />
               </div>
-              <p className={`${kpiLabelClass} ${compact ? "text-[9px] sm:text-[10px]" : "text-[10px] sm:text-[11px]"}`} title={label}>
+              <p className={`${kpiLabelClass} ${compact ? "text-[11px] sm:text-[12px]" : "text-[12px] sm:text-[13px]"}`} title={label}>
                 {labelLines.map((line) => (
                   <span key={line} className="block whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal]">
                     {line}
@@ -135,9 +138,9 @@ export function KpiMetricCard({
               {value}
             </p>
 
-            <div className={compact ? "min-h-[0.85rem] sm:min-h-[1rem]" : "min-h-[1rem]"}>
+            <div className={compact ? "min-h-[1rem] sm:min-h-[1.1rem]" : "min-h-[1.1rem]"}>
               {secondaryText ? (
-                <p className={`${kpiMutedClass} ${compact ? "whitespace-nowrap text-[10px] sm:text-[11px]" : "whitespace-nowrap text-[11px]"}`}>
+                <p className={`${kpiMutedClass} ${compact ? "break-words text-[12px] sm:text-[13px]" : "break-words text-[13px]"}`}>
                   {secondaryText}
                 </p>
               ) : null}
@@ -166,23 +169,23 @@ export function KpiMetricCard({
           <div
             className={
               compact
-                ? "flex flex-col gap-0.5 border-t border-slate-200/80 pt-1 dark:border-white/[0.1]"
+                ? "flex flex-col gap-0.5 border-t border-slate-200/80 pt-1.5 dark:border-white/[0.1]"
                 : "flex flex-col gap-1 border-t border-slate-200/80 pt-1.5 dark:border-white/[0.1]"
             }
           >
             <p className={trendRowClass}>
               <TrendingUp
                 className={`shrink-0 ${deltaLabel && !deltaPositive ? "rotate-180" : ""} ${
-                  compact ? "h-2.5 w-2.5 sm:h-3 sm:w-3" : "h-3 w-3 sm:h-3.5 sm:w-3.5"
+                  compact ? "h-3 w-3 sm:h-3.5 sm:w-3.5" : "h-3.5 w-3.5 sm:h-4 sm:w-4"
                 }`}
               />
-              <span className="min-w-0 whitespace-nowrap">{trendText}</span>
+              <span className="min-w-0 break-words">{trendText}</span>
             </p>
             <div
               className={
                 compact
-                  ? `min-h-[0.9rem] whitespace-nowrap text-[10px] leading-snug sm:text-[11px] ${kpiMutedClass}`
-                  : `min-h-[1rem] whitespace-nowrap text-[11px] leading-snug ${kpiMutedClass}`
+                  ? `min-h-[1rem] break-words text-[12px] leading-snug sm:text-[13px] ${kpiMutedClass}`
+                  : `min-h-[1.1rem] break-words text-[13px] leading-snug ${kpiMutedClass}`
               }
             >
               {footer ?? <div className={compact ? "min-h-[0.875rem]" : "min-h-[1.125rem] sm:min-h-[1.25rem]"} aria-hidden />}

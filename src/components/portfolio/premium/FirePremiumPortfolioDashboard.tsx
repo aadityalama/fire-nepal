@@ -162,25 +162,25 @@ export function FirePremiumPortfolioDashboard() {
             ] as const
           ).map((row) => (
             <div key={row.name} className="min-w-0 border-b border-white/[0.08] pb-1.5 last:border-b-0 last:pb-0 sm:border-b-0 sm:pb-0">
-              <p className={`text-[10px] font-bold uppercase leading-snug tracking-[0.14em] ${light ? "text-teal-800" : "fn-txt-muted"}`}>{row.name}</p>
-              <p className={`mt-1 text-[clamp(0.875rem,2.8vw,0.95rem)] font-extrabold leading-tight tabular-nums tracking-tight ${light ? "text-slate-900" : "fn-txt-kpi"}`}>
+              <p className={`text-[12px] font-semibold uppercase leading-snug tracking-[0.08em] sm:text-[13px] ${light ? "text-teal-800" : "fn-txt-muted"}`}>{row.name}</p>
+              <p className={`mt-1 whitespace-nowrap text-[12px] font-extrabold leading-tight tabular-nums tracking-tight min-[360px]:text-[13px] min-[390px]:text-[14px] sm:text-[1.125rem] ${light ? "text-slate-900" : "fn-txt-kpi"}`}>
                 {row.primary}
               </p>
-              <p className={`text-[10px] font-semibold leading-snug ${light ? "text-slate-600" : "fn-txt-muted"}`}>{row.sub}</p>
+              <p className={`mt-0.5 text-[12px] font-medium leading-snug sm:text-[13px] ${light ? "text-slate-600" : "fn-txt-muted"}`}>{row.sub}</p>
             </div>
           ))}
         </div>
 
         {totals.totalAssetsNpr <= 0 && totals.liabilitiesNpr <= 0 ? (
           <div className="mt-4 rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] px-4 py-5 text-center sm:mt-5 sm:px-5 sm:py-6">
-            <p className="text-lg font-black text-white">Start Your FIRE Journey</p>
-            <p className="mt-2 text-sm font-medium text-emerald-100/75">
+            <p className="text-lg font-extrabold text-white sm:text-xl">Start Your FIRE Journey</p>
+            <p className="mt-2 text-[14px] font-medium leading-relaxed text-emerald-100/80 sm:text-[15px]">
               Your dashboard starts at zero. Add banking, investments, or property from the sidebar — everything updates from your own
               records.
             </p>
             <Link
               href="/portfolio/assets"
-              className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-400 px-5 py-2.5 text-xs font-black text-emerald-950 shadow-lg transition hover:-translate-y-0.5"
+              className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-400 px-5 py-2.5 text-[15px] font-semibold text-emerald-950 shadow-lg transition hover:-translate-y-0.5"
             >
               Add Your First Asset
             </Link>
