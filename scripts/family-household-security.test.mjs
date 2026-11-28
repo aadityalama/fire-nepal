@@ -461,6 +461,29 @@ test("Authenticated users cannot self-grant Elite via user_profiles or profiles"
   }
 });
 
+test("GUC membership_write bypass is not activatable by authenticated RPC/SQL helpers", async () => {
+  await client.query("begin");
+  try {
+    await asUser(client, D);
+    // Direct GUC set must not allow entitlement writes for authenticated sessions.
+    await client.query(`select set_config('fire_nepal.membership_write', '1', true)`);
+    await expectFail(
+      client,
+      () =>
+        client.query(`update public.user_profiles set membership_plan='elite' where id=$1`, [D]),
+      /not user-writable|42501/i,
+    );
+    // Sync helper must not be executable by authenticated (would set bypass GUC).
+    await expectFail(
+      client,
+      () => client.query(`select public.sync_user_profiles_membership_from_profiles()`),
+      /permission denied|does not exist|function.*does not exist|42501/i,
+    );
+  } finally {
+    await client.query("rollback");
+  }
+});
+
 test("claim_family_ping_batch enforces idempotency and cooldown atomically", async () => {
   const hid = householdId;
   assert.ok(hid);

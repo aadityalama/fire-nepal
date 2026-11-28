@@ -1,6 +1,7 @@
 # Family Reminders — release readiness
 
-**Status:** Ready for operator approval to migrate. **Not** production-applied. **Not** merged.
+**Status:** Ready for **isolated staging** verification (product Elite policy confirmed). **Not** production-applied. **Not** merged.  
+See `docs/family-reminders-staging-verification.md` for the exact manual next steps.
 
 ## PR merge order
 

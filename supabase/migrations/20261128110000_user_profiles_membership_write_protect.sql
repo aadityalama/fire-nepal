@@ -13,13 +13,9 @@ language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  v_bypass text := current_setting('fire_nepal.membership_write', true);
 begin
-  if coalesce(v_bypass, '') = '1' then
-    return new;
-  end if;
-  -- Only constrain end-user JWT roles; service_role / migration / null JWT may write.
+  -- Ordinary JWT roles can never bypass, including via set_config() GUC.
+  -- service_role / migration / null JWT may write (admin MembershipService + sync triggers).
   if auth.role() is distinct from 'authenticated' and auth.role() is distinct from 'anon' then
     return new;
   end if;
@@ -74,13 +70,10 @@ begin
     set search_path = public
     as $body$
     declare
-      v_bypass text := current_setting('fire_nepal.membership_write', true);
       v_new jsonb;
       v_old jsonb;
     begin
-      if coalesce(v_bypass, '') = '1' then
-        return new;
-      end if;
+      -- Ordinary JWT roles can never bypass, including via set_config() GUC.
       if auth.role() is distinct from 'authenticated' and auth.role() is distinct from 'anon' then
         return new;
       end if;
@@ -187,9 +180,33 @@ begin
       end;
       $body$;
     $fn$;
+
+    -- Trigger functions must NOT be callable as PostgREST RPCs (would set membership_write GUC).
+    execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from public';
+    execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from anon';
+    execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from authenticated';
   end if;
 end;
 $sync$;
+
+-- Defense in depth: never expose protect helpers as RPCs either.
+revoke all on function public.user_profiles_protect_membership_columns() from public;
+revoke all on function public.user_profiles_protect_membership_columns() from anon;
+revoke all on function public.user_profiles_protect_membership_columns() from authenticated;
+
+do $revoke_profiles_protect$
+begin
+  if exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'profiles_protect_plan_columns'
+  ) then
+    execute 'revoke all on function public.profiles_protect_plan_columns() from public';
+    execute 'revoke all on function public.profiles_protect_plan_columns() from anon';
+    execute 'revoke all on function public.profiles_protect_plan_columns() from authenticated';
+  end if;
+end;
+$revoke_profiles_protect$;
 
 comment on function public.user_profiles_protect_membership_columns() is
   'Blocks authenticated clients from changing membership entitlement columns on user_profiles.';
