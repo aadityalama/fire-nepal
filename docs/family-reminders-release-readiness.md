@@ -1,7 +1,7 @@
 # Family Reminders — release readiness
 
-**Status:** Ready for **isolated staging** verification (product Elite policy confirmed). **Not** production-applied. **Not** merged.  
-See `docs/family-reminders-staging-verification.md` for the exact manual next steps.
+**Status:** Local integration **accepted**. Production preflight packaged for `mnxxcewvgnohsavojdzu`. **Not** production-applied. **Not** merged.  
+See `docs/family-reminders-production-preflight.md` for the operator apply pack (awaiting explicit approval).
 
 ## PR merge order
 
