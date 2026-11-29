@@ -174,6 +174,45 @@ echo "=== Idempotent re-apply ==="
   echo "commit;"
 } | psql_cmd
 
+echo "=== Cleared canonical flags survive migration 00 re-apply ==="
+clear_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+{
+  echo "begin;"
+  cat <<SQL
+insert into auth.users (id, email, email_confirmed_at)
+values ('${clear_id}', 'backfill-clear-${clear_id}@example.test', now());
+insert into public.profiles (id, plan_type, suspended_at, archived_at)
+values ('${clear_id}', 'free', now(), now());
+update public.user_profiles
+set membership_suspended_at = null, membership_archived_at = null
+where id = '${clear_id}';
+SQL
+  cat "$PACK/docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql"
+  cat <<SQL
+do \$\$
+declare
+  v_sus timestamptz;
+  v_arc timestamptz;
+begin
+  select membership_suspended_at, membership_archived_at
+    into v_sus, v_arc
+  from public.user_profiles
+  where id = '${clear_id}';
+  if not found then
+    raise exception 'BACKFILL_CLEAR_FIXTURE_MISSING';
+  end if;
+  if v_sus is not null or v_arc is not null then
+    raise exception 'BACKFILL_RESTORED_STALE_FLAGS';
+  end if;
+  if (select count(*) from fire_nepal_private.membership_flag_backfill_done) <> 1 then
+    raise exception 'BACKFILL_MARKER_MISSING';
+  end if;
+  raise notice 'BACKFILL_CLEAR_OK';
+end \$\$;
+rollback;
+SQL
+} | psql_cmd
+
 echo "=== Regression ==="
 psql_cmd < "$PACK/scripts/firenepal-restore-regression.sql"
 
@@ -185,7 +224,8 @@ else
   echo "=== Multi-session concurrency skipped on $DB ==="
 fi
 
-echo "=== Safe feature rollback (transaction rolled back) ==="
+echo "=== Safe rollback and re-enable (transaction rolled back) ==="
+profiles_before="$(docker exec -i "$CONTAINER" psql -X -U "$USER_ROLE" -d "$DB" -tA -c 'select count(*) from public.user_profiles;')"
 {
   echo "begin;"
   cat "$PACK/docs/sql/prod-family-rollback-safe-feature.sql"
@@ -198,6 +238,33 @@ echo "=== Safe feature rollback (transaction rolled back) ==="
   echo "  end if;"
   echo "  if to_regclass('public.family_households') is null then"
   echo "    raise exception 'safe rollback dropped family data';"
+  echo "  end if;"
+  echo "  if (select count(*) from public.user_profiles) <> ${profiles_before} then"
+  echo "    raise exception 'safe rollback changed user_profiles row count';"
+  echo "  end if;"
+  echo "end \$\$;"
+  cat "$PACK/docs/sql/prod-family-reenable-feature.sql"
+  echo "do \$\$ begin"
+  echo "  if not fire_nepal_private.family_household_enabled() then"
+  echo "    raise exception 're-enable left the feature disabled';"
+  echo "  end if;"
+  echo "  if not has_function_privilege('authenticated', 'public.create_family_household(text)', 'EXECUTE') then"
+  echo "    raise exception 're-enable did not restore create_family_household';"
+  echo "  end if;"
+  echo "  if has_function_privilege('anon', 'public.create_family_household(text)', 'EXECUTE') then"
+  echo "    raise exception 're-enable exposed create_family_household to anon';"
+  echo "  end if;"
+  echo "  if has_function_privilege('authenticated', 'public.claim_family_ping_batch(uuid,uuid,text)', 'EXECUTE') then"
+  echo "    raise exception 're-enable exposed claim_family_ping_batch to authenticated';"
+  echo "  end if;"
+  echo "  if not has_function_privilege('service_role', 'public.claim_family_ping_batch(uuid,uuid,text)', 'EXECUTE') then"
+  echo "    raise exception 're-enable did not restore service_role claim';"
+  echo "  end if;"
+  echo "  if to_regclass('public.user_profiles') is null or to_regclass('public.scheduled_reminders') is null then"
+  echo "    raise exception 're-enable removed unrelated tables';"
+  echo "  end if;"
+  echo "  if (select count(*) from public.user_profiles) <> ${profiles_before} then"
+  echo "    raise exception 're-enable changed user_profiles row count';"
   echo "  end if;"
   echo "end \$\$;"
   echo "rollback;"

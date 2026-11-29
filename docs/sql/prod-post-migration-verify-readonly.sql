@@ -289,6 +289,20 @@ begin
     raise notice 'POST % | PASS | no orphan user_profiles', 'profile_integrity';
   end if;
 
+  if to_regclass('fire_nepal_private.membership_flag_backfill_done') is null then
+    v_blockers := v_blockers + 1;
+    raise notice 'POST % | BLOCKER | one-time membership flag backfill marker missing', 'backfill_marker';
+  else
+    select count(*) into v_count from fire_nepal_private.membership_flag_backfill_done;
+    if v_count is distinct from 1 then
+      v_blockers := v_blockers + 1;
+      raise notice 'POST % | BLOCKER | backfill marker rows=%', 'backfill_marker', v_count;
+    else
+      v_passes := v_passes + 1;
+      raise notice 'POST % | PASS | one-time membership flag backfill marker present', 'backfill_marker';
+    end if;
+  end if;
+
   select count(*) into v_count from public.family_households;
   if v_count <> 0 then
     v_warnings := v_warnings + 1;
