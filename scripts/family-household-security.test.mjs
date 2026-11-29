@@ -81,41 +81,55 @@ async function resetDb(client) {
   await client.query(membershipProtect);
   await client.query(migration);
 
-  // seed users
-  await client.query(
-    `insert into auth.users (id, email, email_confirmed_at) values
-      ($1, 'owner-elite@example.com', now()),
-      ($2, 'member@example.com', now()),
-      ($3, 'stranger@example.com', now()),
-      ($4, 'free-user@example.com', now())`,
-    [A, B, C, D],
-  );
-  await client.query(
-    `insert into public.user_profiles (id, membership_plan, membership_expiry) values
-      ($1, 'elite', null),
-      ($2, 'free', null),
-      ($3, 'premium', null),
-      ($4, 'free', null)`,
-    [A, B, C, D],
-  );
-  await client.query(
-    `insert into public.profiles (id, plan_type) values
-      ($1, 'elite'),
-      ($2, 'free'),
-      ($3, 'premium'),
-      ($4, 'free')`,
-    [A, B, C, D],
-  );
-  await client.query(
-    `insert into public.scheduled_reminders (id, user_id, title, amount, due_date, email)
-     values ('11111111-1111-1111-1111-111111111111', $1, 'Rent', 25000, current_date + 3, 'owner-elite@example.com')`,
-    [A],
-  );
-  await client.query(
-    `insert into public.scheduled_reminders (id, user_id, title, amount, due_date, email, shared_with_family)
-     values ('22222222-2222-2222-2222-222222222222', $1, 'Private only', 1000, current_date + 5, 'owner-elite@example.com', true)`,
-    [A],
-  );
+  // Seed as service_role: fail-closed protect trusts service_role JWT, not the
+  // disposable family_test login role. Must run inside a transaction for set local.
+  await client.query("begin");
+  let seedOk = false;
+  try {
+    await client.query(`select set_config('request.jwt.claim.role', 'service_role', true)`);
+    await client.query(`select set_config('request.jwt.claim.sub', '', true)`);
+    await client.query("set local role service_role");
+
+    await client.query(
+      `insert into auth.users (id, email, email_confirmed_at) values
+        ($1, 'owner-elite@example.com', now()),
+        ($2, 'member@example.com', now()),
+        ($3, 'stranger@example.com', now()),
+        ($4, 'free-user@example.com', now())`,
+      [A, B, C, D],
+    );
+    await client.query(
+      `insert into public.user_profiles (id, membership_plan, membership_expiry) values
+        ($1, 'elite', null),
+        ($2, 'free', null),
+        ($3, 'premium', null),
+        ($4, 'free', null)`,
+      [A, B, C, D],
+    );
+    await client.query(
+      `insert into public.profiles (id, plan_type) values
+        ($1, 'elite'),
+        ($2, 'free'),
+        ($3, 'premium'),
+        ($4, 'free')`,
+      [A, B, C, D],
+    );
+    await client.query(
+      `insert into public.scheduled_reminders (id, user_id, title, amount, due_date, email)
+       values ('11111111-1111-1111-1111-111111111111', $1, 'Rent', 25000, current_date + 3, 'owner-elite@example.com')`,
+      [A],
+    );
+    await client.query(
+      `insert into public.scheduled_reminders (id, user_id, title, amount, due_date, email, shared_with_family)
+       values ('22222222-2222-2222-2222-222222222222', $1, 'Private only', 1000, current_date + 5, 'owner-elite@example.com', true)`,
+      [A],
+    );
+    seedOk = true;
+  } finally {
+    await client.query(seedOk ? "commit" : "rollback");
+    await client.query("reset role");
+  }
+  if (!seedOk) throw new Error("security harness seed failed");
 }
 
 let householdId = null;

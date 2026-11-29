@@ -60,15 +60,25 @@ begin
     -- assume that owner role. Membership writes do not use this exception.
     if p_allow_owner_definer and (
       v_db in ('postgres', 'supabase_admin', 'supabase_auth_admin')
-      or v_db = (
+      or v_db in (
         select r.rolname
         from pg_catalog.pg_proc p
         join pg_catalog.pg_namespace n on n.oid = p.pronamespace
         join pg_catalog.pg_roles r on r.oid = p.proowner
         where n.nspname = 'public'
-          and p.proname = 'create_family_household'
-          and pg_catalog.pg_get_function_identity_arguments(p.oid) = 'text'
-        limit 1
+          and p.proname in (
+            'create_family_household',
+            'accept_family_household_invitation',
+            'leave_family_household'
+          )
+          -- Identity args may be "text" or "p_name text" depending on create syntax.
+          and pg_catalog.pg_get_function_identity_arguments(p.oid) in (
+            'text',
+            'p_name text',
+            'p_token_hash text',
+            'p_household_id uuid',
+            'uuid'
+          )
       )
     ) then
       return true;

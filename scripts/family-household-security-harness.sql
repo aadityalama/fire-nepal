@@ -101,4 +101,11 @@ create table if not exists public.scheduled_reminders (
 
 grant select on public.user_profiles to authenticated, service_role;
 grant select, insert, update on public.scheduled_reminders to authenticated, service_role;
-grant select on auth.users to authenticated, service_role;
+grant select, insert, update on auth.users to authenticated, service_role;
+-- Disposable harness only: allow SET ROLE for JWT simulation
+do $$ begin
+  grant authenticated to family_test;
+  grant anon to family_test;
+  grant service_role to family_test;
+exception when undefined_object then null;
+end $$;
