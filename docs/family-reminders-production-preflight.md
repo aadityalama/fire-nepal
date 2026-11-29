@@ -1,83 +1,62 @@
-# Production preflight — Smart Family Reminders
+# Production / restore preflight — Smart Family Reminders
 
-**Project:** `mnxxcewvgnohsavojdzu` (existing FIRE Nepal Supabase)  
-**Source:** PR [#111](https://github.com/aadityalama/fire-nepal/pull/111) commit **`62d6d15`**  
-**Status:** Preflight packaged. **SQL not applied.** **PR not merged.** **Not deployed.**
+**Project:** `mnxxcewvgnohsavojdzu` (or local Docker restore `firenepal_restore`)  
+**PR:** [#111](https://github.com/aadityalama/fire-nepal/pull/111) · branch `cursor/smart-family-reminders-9de3`  
+**Status:** HOLD — awaiting successful local restore verification + explicit owner approval.
+
+## Root cause (schema blocker)
+
+Production `public.user_profiles` historically lacked:
+
+- `membership_suspended_at`
+- `membership_archived_at`
+
+Those columns were introduced in repo migration `20260714120000` but were **not present** on the restored production backup.  
+MembershipService already treated them as optional at read time; however the Family Elite gate + membership write-protect SQL **require** the columns. Applying `110000` alone against production restore fails / breaks sync.
+
+**Fix:** additive ensure migration `20261128105000` before protect + family SQL.
 
 ## Hard exclusions
 
-| Do NOT apply to production | Reason |
+| Never apply to production / restore | Reason |
 | --- | --- |
-| `scripts/family-local-base-schema.sql` | Local-only stubs for disposable Auth/PostgREST tests |
+| `scripts/family-local-base-schema.sql` | Local disposable stubs only |
 | `scripts/family-household-security-harness.sql` | Disposable security harness |
-| Any second Supabase project | You already have production |
 
-## Migration pack (exact order)
+## Migration execution order (exact)
 
-Apply **only** these two files, in this order, via SQL Editor (one step at a time):
+1. `docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql`  
+2. `docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql`  
+3. `docs/sql/02_20261128120000_family_household_reminders.sql`  
 
-1. [`docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql`](./sql/01_20261128110000_user_profiles_membership_write_protect.sql)  
-2. [`docs/sql/02_20261128120000_family_household_reminders.sql`](./sql/02_20261128120000_family_household_reminders.sql)  
+Canonical paths under `supabase/migrations/` use the same timestamps/filenames without the `00_`/`01_`/`02_` prefixes.
 
-Canonical repo paths (same content as `62d6d15`):
+## Operator steps (local Docker restore on MacBook)
 
-1. `supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql`  
-2. `supabase/migrations/20261128120000_family_household_reminders.sql`  
+```bash
+# 1) Read-only preflight
+CONFIRM= \
+  ./scripts/firenepal-restore-apply-and-test.sh
+# or:
+docker exec -i firenepal-local-db \
+  psql -U supabase_admin -d firenepal_restore -v ON_ERROR_STOP=1 \
+  < docs/sql/prod-preflight-readonly.sql
 
-Agent artifact copies + checksums: `/opt/cursor/artifacts/prod-preflight-62d6d15/`
+# 2) After BLOCKERs = 0 and you approve DDL:
+CONFIRM=YES ./scripts/firenepal-restore-apply-and-test.sh
+```
 
-| File | SHA256 |
-| --- | --- |
-| `01_…membership_write_protect.sql` | `ebfabca1285bc9caf2a93a5eb6ae8c6eaf9b386c732794f60ad9219b8df740d2` |
-| `02_…family_household_reminders.sql` | `ed8043e2e943945f9d9e93a92fc3e617fcd347718baa47b6de82b7b6c7b28492` |
+## Bypass / GUC model
 
-## Operator checklist (manual)
+- Entitlement writes blocked for JWT `authenticated` / `anon`.
+- Legitimate writers: `service_role` (MembershipService) and migration roles.
+- **No client-controlled GUC bypass.** `fire_nepal.membership_write` is not honored.
 
-### 0) Backup
-Dashboard → **Database → Backups**. Confirm a recent backup / PITR window before apply.
+## Rollback
 
-### 1) Read-only preflight
-Run [`docs/sql/prod-preflight-readonly.sql`](./sql/prod-preflight-readonly.sql) in SQL Editor.  
-Confirm:
-
-- `user_profiles`, `profiles`, `scheduled_reminders` exist with required columns  
-- `profiles_sync_user_profiles_membership` already present  
-- **zero** `family_%` tables  
-- **zero** family RPCs listed in the script  
-
-### 2) Apply migration 1
-Paste entire `01_…membership_write_protect.sql` → Run. Wait for success.
-
-### 3) Apply migration 2
-Paste entire `02_…family_household_reminders.sql` → Run. Wait for success.
-
-### 4) Read-only verify
-Run [`docs/sql/prod-post-migration-verify-readonly.sql`](./sql/prod-post-migration-verify-readonly.sql).
-
-### 5) App smoke (after verify; still before merge if preferred)
-Preview against production DB: Elite create household, non-Elite denied, personal reminders still work, admin membership write still works via service role.
-
-## Compatibility assessment (repo + migration design)
-
-| Flow | Impact |
-| --- | --- |
-| Signup / login | Compatible — new profile inserts forced to `free` for JWT `authenticated`; Auth unchanged |
-| Profile updates (name etc.) | Compatible — non-membership columns still writable |
-| Membership payments / admin `MembershipService` | Compatible — `service_role` bypasses protect; sync trigger still never-demotes |
-| Smart Reminders (personal) | Compatible — own-row RLS preserved; shared SELECT policy is additive OR |
-| Existing membership sync trigger | Preserved — `create or replace` keeps never-demote logic; EXECUTE revoked from anon/authenticated |
-| Local base schema | **Not** part of production apply |
-
-**Agent limitation:** this environment has **no** production DB credentials, so live read-only queries against `mnxxcewvgnohsavojdzu` could not be executed here. Your SQL Editor preflight (step 1) is the authoritative live check.
-
-## Non-destructive rollback
-
-[`docs/sql/prod-family-rollback-nondestructive.sql`](./sql/prod-family-rollback-nondestructive.sql)
-
-- Drops family tables/RPCs only  
-- Does **not** delete users, profiles, reminders, or payment rows  
-- Keeps membership protect triggers by default (recommended)
+See `docs/sql/prod-family-rollback-nondestructive.sql`.  
+**Explicit data loss:** all `family_*` rows are dropped. User/membership/reminder rows are kept. Access-flag columns remain (recommended).
 
 ## Waiting
 
-Reply with **explicit approval** to apply these two SQL files to production. Until then: do not apply, do not merge #111, do not deploy.
+Do not apply to production, merge #111, or deploy until local restore regression is green and you explicitly approve.

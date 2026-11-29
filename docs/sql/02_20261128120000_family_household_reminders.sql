@@ -1,5 +1,8 @@
 -- FIRE Nepal: multi-user Smart Family Reminder households (security-hardened)
 -- Explicit reminder shares only — shared_with_family boolean alone does NOT grant cross-account access.
+-- Prerequisites (apply first):
+--   20261128105000_user_profiles_membership_access_flags_ensure.sql
+--   20261128110000_user_profiles_membership_write_protect.sql
 -- Apply via versioned migration; do not run against production without approval.
 -- Not previously applied to production (tables missing as of preview blocker).
 

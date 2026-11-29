@@ -64,6 +64,10 @@ async function resetDb(client) {
   await client.query("grant create on schema public to family_test");
   // recreate stubs + migration
   const harness = fs.readFileSync(path.join(root, "scripts/family-household-security-harness.sql"), "utf8");
+  const accessFlagsEnsure = fs.readFileSync(
+    path.join(root, "supabase/migrations/20261128105000_user_profiles_membership_access_flags_ensure.sql"),
+    "utf8",
+  );
   const membershipProtect = fs.readFileSync(
     path.join(root, "supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql"),
     "utf8",
@@ -73,6 +77,7 @@ async function resetDb(client) {
     "utf8",
   );
   await client.query(harness);
+  await client.query(accessFlagsEnsure);
   await client.query(membershipProtect);
   await client.query(migration);
 

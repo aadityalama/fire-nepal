@@ -10,11 +10,11 @@
 
 ## Migration order (final)
 
-1. `supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql`  
-2. `supabase/migrations/20261128120000_family_household_reminders.sql`  
+1. `supabase/migrations/20261128105000_user_profiles_membership_access_flags_ensure.sql`  
+2. `supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql`  
+3. `supabase/migrations/20261128120000_family_household_reminders.sql`  
 
-Artifacts (agent export): `/opt/cursor/artifacts/family-migrations-b2ce224-plus/`  
-(`01_…` then `02_…`; prefer branch tip over `b2ce224_original_*` — tip includes GUC bypass fix.)
+Operator pack: `docs/sql/00_…`, `01_…`, `02_…` (see `docs/family-reminders-production-preflight.md`).
 
 ## Your next manual action (exact steps)
 

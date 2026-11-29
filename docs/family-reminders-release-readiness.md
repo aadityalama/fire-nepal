@@ -1,7 +1,7 @@
 # Family Reminders — release readiness
 
-**Status:** Local integration **accepted**. Production preflight packaged for `mnxxcewvgnohsavojdzu`. **Not** production-applied. **Not** merged.  
-See `docs/family-reminders-production-preflight.md` for the operator apply pack (awaiting explicit approval).
+**Status:** HOLD — schema compatibility fix shipped (`20261128105000` ensure columns). Local restore verification required before production. **Not** production-applied. **Not** merged.  
+See `docs/family-reminders-production-preflight.md`.
 
 ## PR merge order
 

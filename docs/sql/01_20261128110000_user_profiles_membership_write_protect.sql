@@ -1,7 +1,12 @@
 -- FIRE Nepal: prevent authenticated clients from self-granting membership.
 -- Coordinates with user_profiles SOT + profiles sync triggers (never demote).
--- service_role / explicit GUC remain the only writers of entitlement columns.
--- Apply before relying on Elite-gated family household RPCs.
+-- Requires 20261128105000_user_profiles_membership_access_flags_ensure.sql first.
+--
+-- Bypass model (intentional — NOT client GUC):
+--   Ordinary JWT roles `authenticated` / `anon` can NEVER write entitlement columns.
+--   `service_role` / migration / null JWT (postgres) may write (MembershipService + sync).
+--   Do NOT honor fire_nepal.membership_write from clients; that GUC is not a security gate.
+--
 -- Timestamp 20261128110000 runs before 20261128120000_family_household_reminders.sql.
 
 -- ---------------------------------------------------------------------------
@@ -14,8 +19,7 @@ security definer
 set search_path = public
 as $$
 begin
-  -- Ordinary JWT roles can never bypass, including via set_config() GUC.
-  -- service_role / migration / null JWT may write (admin MembershipService + sync triggers).
+  -- JWT role gate only. Never read a session GUC for bypass (clients can set_config).
   if auth.role() is distinct from 'authenticated' and auth.role() is distinct from 'anon' then
     return new;
   end if;
@@ -73,7 +77,6 @@ begin
       v_new jsonb;
       v_old jsonb;
     begin
-      -- Ordinary JWT roles can never bypass, including via set_config() GUC.
       if auth.role() is distinct from 'authenticated' and auth.role() is distinct from 'anon' then
         return new;
       end if;
@@ -121,7 +124,11 @@ end;
 $profiles_protect$;
 
 -- ---------------------------------------------------------------------------
--- Existing sync trigger must set bypass GUC so admin/service syncs still work
+-- Existing sync trigger: preserve never-demote; no client-usable GUC bypass.
+-- SECURITY DEFINER + search_path=public. Writes succeed when JWT role is
+-- service_role / null (admin MembershipService). Authenticated JWT cannot
+-- change profiles entitlement columns (profiles_protect), so sync cannot
+-- escalate plan via ordinary clients.
 -- ---------------------------------------------------------------------------
 do $sync$
 begin
@@ -130,7 +137,6 @@ begin
     return;
   end if;
 
-  -- Replace sync body when the function already exists (production path).
   if exists (
     select 1 from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
@@ -144,8 +150,8 @@ begin
       set search_path = public
       as $body$
       begin
-        perform set_config('fire_nepal.membership_write', '1', true);
-
+        -- Never invent Free from empty/null plan_type. Explicit Free on profiles is
+        -- ignored for plan — demotions must go through MembershipService.writeMembership.
         if new.plan_type is null or btrim(new.plan_type) = '' or new.plan_type = 'free' then
           update public.user_profiles
           set
@@ -181,7 +187,7 @@ begin
       $body$;
     $fn$;
 
-    -- Trigger functions must NOT be callable as PostgREST RPCs (would set membership_write GUC).
+    -- Trigger functions must NOT be callable as PostgREST RPCs.
     execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from public';
     execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from anon';
     execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from authenticated';
@@ -189,7 +195,7 @@ begin
 end;
 $sync$;
 
--- Defense in depth: never expose protect helpers as RPCs either.
+-- Defense in depth: never expose protect helpers as RPCs.
 revoke all on function public.user_profiles_protect_membership_columns() from public;
 revoke all on function public.user_profiles_protect_membership_columns() from anon;
 revoke all on function public.user_profiles_protect_membership_columns() from authenticated;
@@ -209,4 +215,4 @@ end;
 $revoke_profiles_protect$;
 
 comment on function public.user_profiles_protect_membership_columns() is
-  'Blocks authenticated clients from changing membership entitlement columns on user_profiles.';
+  'Blocks authenticated/anon JWT sessions from changing membership entitlement columns on user_profiles. Bypass is JWT role only (not GUC).';
