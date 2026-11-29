@@ -2,6 +2,7 @@
 
 **Project:** `mnxxcewvgnohsavojdzu` (or local Docker restore `firenepal_restore`)  
 **PR:** [#111](https://github.com/aadityalama/fire-nepal/pull/111) · branch `cursor/smart-family-reminders-9de3`  
+**Tip commit:** pin to current branch tip before apply; verify `docs/sql/SHA256SUMS`  
 **Status:** HOLD — awaiting successful local restore verification + explicit owner approval.
 
 ## Root cause (schema blocker)
@@ -49,7 +50,8 @@ CONFIRM=YES ./scripts/firenepal-restore-apply-and-test.sh
 ## Bypass / GUC model
 
 - Entitlement writes blocked for JWT `authenticated` / `anon`.
-- Legitimate writers: `service_role` (MembershipService) and migration roles.
+- Legitimate writers: `service_role` (MembershipService) and migration roles (`postgres` / `supabase_admin` / `supabase_auth_admin`).
+- Family `SECURITY DEFINER` RPCs (`create_family_household`, `accept_family_household_invitation`, `leave_family_household`) are trusted via owner-definer match when the DB role equals the function owner — identity args include named forms (`p_name text`, etc.).
 - **No client-controlled GUC bypass.** `fire_nepal.membership_write` is not honored.
 
 ## Rollback
