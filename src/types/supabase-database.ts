@@ -2481,7 +2481,7 @@ export type Database = {
       };
       accept_family_household_invitation: {
         Args: { p_token_hash: string };
-        Returns: string;
+        Returns: Json;
       };
       leave_family_household: {
         Args: { p_household_id: string };
@@ -2504,10 +2504,8 @@ export type Database = {
           p_household_id: string;
           p_actor_user_id: string;
           p_idempotency_key: string;
-          p_cooldown_seconds?: number;
-          p_max_per_hour?: number;
         };
-        Returns: Record<string, unknown>;
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

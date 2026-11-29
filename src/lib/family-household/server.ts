@@ -254,7 +254,17 @@ export async function acceptInvitation(
   void input.userId;
   void input.userEmail;
   const hash = hashInviteToken(input.rawToken);
-  // Atomic DB RPC: email match, expiry, pending status, FOR UPDATE, single-use consume.
+  const { data: authData, error: authError } = await userClient.auth.getUser();
+  if (authError || !authData.user || authData.user.id !== input.userId) {
+    throw Object.assign(new Error("Unauthorized"), { status: 401 });
+  }
+  if ((authData.user.email ?? "").trim().toLowerCase() !== input.userEmail) {
+    throw Object.assign(new Error("Sign in with the invited email address to accept"), { status: 403 });
+  }
+  if (!authData.user.email_confirmed_at) {
+    throw Object.assign(new Error("Verify your email before accepting an invitation"), { status: 403 });
+  }
+  // Atomic DB RPC: verified email, expiry, pending status, FOR UPDATE, single-use consume.
   const { data, error } = await userClient.rpc("accept_family_household_invitation", {
     p_token_hash: hash,
   });
@@ -262,9 +272,13 @@ export async function acceptInvitation(
     const msg = error.message || "";
     if (/not found|P0002/i.test(msg)) throw Object.assign(new Error("Invitation not found"), { status: 404 });
     if (/expired/i.test(msg)) throw Object.assign(new Error("Invitation expired"), { status: 410 });
+    if (/Verified email/i.test(msg)) {
+      throw Object.assign(new Error("Verify your email before accepting an invitation"), { status: 403 });
+    }
     if (/invited email/i.test(msg)) {
       throw Object.assign(new Error("Sign in with the invited email address to accept"), { status: 403 });
     }
+    if (/revoked/i.test(msg)) throw Object.assign(new Error("Invitation was revoked"), { status: 409 });
     if (/already consumed|Invitation is /i.test(msg)) {
       throw Object.assign(new Error(msg.includes("Invitation is") ? msg : "Invitation already used"), {
         status: 409,
@@ -272,8 +286,15 @@ export async function acceptInvitation(
     }
     throwFamilyHouseholdDbError(msg);
   }
-  if (!data) throw Object.assign(new Error("Accept failed"), { status: 500 });
-  return { householdId: String(data) };
+  const payload =
+    data && typeof data === "object"
+      ? (data as { ok?: boolean; code?: string; householdId?: string })
+      : null;
+  if (payload?.ok === false && payload.code === "expired") {
+    throw Object.assign(new Error("Invitation expired"), { status: 410 });
+  }
+  if (!payload?.ok || !payload.householdId) throw Object.assign(new Error("Accept failed"), { status: 500 });
+  return { householdId: String(payload.householdId) };
 }
 
 export async function revokeInvitation(sb: Sb, householdId: string, inviteId: string, ownerUserId: string) {
@@ -625,7 +646,25 @@ export async function sendFamilyNotify(
   },
 ): Promise<FamilyNotifyDeliveryResult> {
   const key = input.idempotencyKey.trim().slice(0, 128);
-  if (!key) throw Object.assign(new Error("idempotencyKey required"), { status: 400 });
+  if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(key)) {
+    throw Object.assign(new Error("idempotencyKey is invalid"), { status: 400 });
+  }
+
+  const { data: authData, error: authError } = await sb.auth.getUser();
+  if (authError || !authData.user || authData.user.id !== input.actorUserId) {
+    throw Object.assign(new Error("Unauthorized"), { status: 401 });
+  }
+  const actorEmail = (authData.user.email ?? "").trim().toLowerCase();
+  if (!actorEmail || actorEmail !== input.actorEmail.trim().toLowerCase()) {
+    throw Object.assign(new Error("Unauthorized"), { status: 401 });
+  }
+
+  const membership = await getActiveMembership(sb, input.householdId, authData.user.id);
+  if (!membership) throw Object.assign(new Error("Not a household member"), { status: 403 });
+  if (!(membership.canPing || membership.role === "owner")) {
+    throw Object.assign(new Error("You do not have permission to notify family members"), { status: 403 });
+  }
+  if (membership.role === "owner") await assertOwnerElite(sb, authData.user.id);
 
   const adminEarly = requireServiceRole();
 
@@ -659,10 +698,8 @@ export async function sendFamilyNotify(
   // Atomic DB claim after authz/preview: advisory lock + cooldown + hourly cap + idempotency.
   const { data: claimRaw, error: claimErr } = await adminEarly.rpc("claim_family_ping_batch", {
     p_household_id: input.householdId,
-    p_actor_user_id: input.actorUserId,
+    p_actor_user_id: authData.user.id,
     p_idempotency_key: key,
-    p_cooldown_seconds: FAMILY_PING_COOLDOWN_SECONDS,
-    p_max_per_hour: FAMILY_PING_MAX_PER_HOUR,
   });
   if (claimErr) throwFamilyHouseholdDbError(claimErr.message);
   const claim = (claimRaw ?? {}) as {
@@ -712,6 +749,7 @@ export async function sendFamilyNotify(
   const claimedBatchId = String(claim.batchId);
 
   const admin = adminEarly;
+  try {
 
   const workspaceUrl = buildFamilyWorkspaceUrl(input.householdId, input.origin);
   const emailBuilt = buildFamilyPingEmail({
@@ -839,7 +877,10 @@ export async function sendFamilyNotify(
       },
     })
     .eq("id", claimedBatchId)
+    .eq("household_id", input.householdId)
+    .eq("actor_user_id", authData.user.id)
     .eq("idempotency_key", key)
+    .eq("status", "claimed")
     .select("*")
     .single();
   if (bErr) throwFamilyHouseholdDbError(bErr.message);
@@ -853,6 +894,16 @@ export async function sendFamilyNotify(
     skipped,
     perRecipient,
   };
+  } catch (error) {
+    await adminEarly
+      .from("family_ping_batches")
+      .update({ status: "failed", summary: { error: "delivery_failed" } })
+      .eq("id", claimedBatchId)
+      .eq("household_id", input.householdId)
+      .eq("actor_user_id", authData.user.id)
+      .eq("status", "claimed");
+    throw error;
+  }
 }
 
 export async function markSharedReminderPaid(

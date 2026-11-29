@@ -42,7 +42,8 @@ $$;
 
 create table if not exists auth.users (
   id uuid primary key,
-  email text not null
+  email text not null,
+  email_confirmed_at timestamptz
 );
 
 create table if not exists public.user_profiles (

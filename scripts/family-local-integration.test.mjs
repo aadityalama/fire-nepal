@@ -229,7 +229,8 @@ test("5) invitation accept + controlled SMTP delivery", async () => {
     p_token_hash: hashInviteToken(raw),
   });
   assert.ifError(acceptErr);
-  assert.equal(hid, ctx.householdId);
+  const acceptedId = hid && typeof hid === "object" ? hid.householdId : hid;
+  assert.equal(acceptedId, ctx.householdId);
 
   const { data: members } = await b.sb
     .from("family_household_members")
@@ -345,8 +346,6 @@ test("7) cloud notification + claim_family_ping_batch + controlled email", async
     p_household_id: ctx.householdId,
     p_actor_user_id: ctx.A.user.id,
     p_idempotency_key: idem,
-    p_cooldown_seconds: 1,
-    p_max_per_hour: 20,
   });
   assert.ifError(claimErr);
   assert.equal(claim?.status, "claimed");

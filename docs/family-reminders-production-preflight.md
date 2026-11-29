@@ -54,8 +54,11 @@ CONFIRM=YES ./scripts/firenepal-restore-apply-and-test.sh
 
 ## Rollback
 
-See `docs/sql/prod-family-rollback-nondestructive.sql`.  
-**Explicit data loss:** all `family_*` rows are dropped. User/membership/reminder rows are kept. Access-flag columns remain (recommended).
+- Safe, data-preserving: `docs/sql/prod-family-rollback-safe-feature.sql`
+- Re-enable: `docs/sql/prod-family-reenable-feature.sql`
+- Destructive, separate approval and a verified backup: `docs/sql/prod-family-rollback-destructive.sql`
+
+`docs/sql/prod-family-rollback-nondestructive.sql` now refuses to run. It previously dropped family tables.
 
 ## Waiting
 

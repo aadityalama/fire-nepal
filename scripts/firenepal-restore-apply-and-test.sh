@@ -1,65 +1,236 @@
 #!/usr/bin/env bash
-# Local-only apply + verify against Docker restore DB (MacBook).
-# Does NOT touch production. Requires explicit CONFIRM=YES to apply DDL.
+# Local Docker restore only. Does not contact production.
+# Default mode is read-only preflight. Persistent DDL requires CONFIRM=YES.
+# macOS (Intel or Apple Silicon) and Bash 3.2+.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PACK="${FIRENEPAL_PACK_DIR:-$ROOT}"
 CONTAINER="${FIRENEPAL_DB_CONTAINER:-firenepal-local-db}"
 DB="${FIRENEPAL_DB_NAME:-firenepal_restore}"
 USER_ROLE="${FIRENEPAL_DB_USER:-supabase_admin}"
-MIG_DIR="${FIRENEPAL_MIGRATIONS_DIR:-$HOME/FIRE-Nepal-Backups/migrations}"
+MANIFEST="$PACK/docs/sql/SHA256SUMS"
 
-psql_i() {
-  docker exec -i "$CONTAINER" psql -U "$USER_ROLE" -d "$DB" -v ON_ERROR_STOP=1
-}
-
-echo "Container=$CONTAINER db=$DB user=$USER_ROLE"
-echo "Migrations dir: $MIG_DIR"
-
-# Prefer docs/sql pack from repo if MIG_DIR incomplete
-pick() {
-  local name="$1"
-  if [[ -f "$MIG_DIR/$name" ]]; then echo "$MIG_DIR/$name"
-  elif [[ -f "$ROOT/docs/sql/$name" ]]; then echo "$ROOT/docs/sql/$name"
-  else echo "$ROOT/supabase/migrations/$name"
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo "Neither shasum nor sha256sum is available." >&2
+    exit 1
   fi
 }
 
-F0="$(pick 00_20261128105000_user_profiles_membership_access_flags_ensure.sql)"
-# fallback to supabase path name
-[[ -f "$F0" ]] || F0="$ROOT/supabase/migrations/20261128105000_user_profiles_membership_access_flags_ensure.sql"
-F1="$(pick 01_20261128110000_user_profiles_membership_write_protect.sql)"
-[[ -f "$F1" ]] || F1="$ROOT/supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql"
-F2="$(pick 02_20261128120000_family_household_reminders.sql)"
-[[ -f "$F2" ]] || F2="$ROOT/supabase/migrations/20261128120000_family_household_reminders.sql"
-PRE="$(pick prod-preflight-readonly.sql)"
-POST="$(pick prod-post-migration-verify-readonly.sql)"
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
 
-echo "=== SHA256 ==="
-sha256sum "$F0" "$F1" "$F2" "$PRE" "$POST"
+case "$DB" in
+  postgres|template0|template1)
+    die "Refusing database name $DB"
+    ;;
+  firenepal_restore|firenepal_sec_*)
+    ;;
+  *)
+    die "Refusing database name $DB. Use firenepal_restore or a firenepal_sec_* clone."
+    ;;
+esac
 
-echo "=== PREFLIGHT (read-only) ==="
-psql_i < "$PRE"
+[[ -f "$MANIFEST" ]] || die "Missing commit manifest $MANIFEST. Refusing to guess migration files."
+
+required=(
+  "supabase/migrations/20261128105000_user_profiles_membership_access_flags_ensure.sql"
+  "supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql"
+  "supabase/migrations/20261128120000_family_household_reminders.sql"
+  "docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql"
+  "docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql"
+  "docs/sql/02_20261128120000_family_household_reminders.sql"
+  "docs/sql/prod-preflight-readonly.sql"
+  "docs/sql/prod-post-migration-verify-readonly.sql"
+  "docs/sql/prod-family-rollback-safe-feature.sql"
+  "docs/sql/prod-family-reenable-feature.sql"
+  "docs/sql/prod-family-rollback-destructive.sql"
+  "scripts/firenepal-restore-regression.sql"
+  "scripts/firenepal-restore-concurrency.sh"
+  "scripts/firenepal-restore-apply-and-test.sh"
+)
+
+echo "=== SHA256 manifest ==="
+while read -r expected path; do
+  [[ -z "${expected:-}" || "$expected" == \#* ]] && continue
+  file="$PACK/$path"
+  [[ -f "$file" ]] || die "Manifest entry missing: $path"
+  actual="$(sha256_file "$file")"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "expected $expected" >&2
+    echo "actual   $actual" >&2
+    die "Hash mismatch for $path"
+  fi
+  echo "$actual  $path"
+done < "$MANIFEST"
+
+for path in "${required[@]}"; do
+  grep -q "  ${path}$" "$MANIFEST" || die "Required file is not in the manifest: $path"
+done
+
+cmp -s \
+  "$PACK/supabase/migrations/20261128105000_user_profiles_membership_access_flags_ensure.sql" \
+  "$PACK/docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql" \
+  || die "Migration 00 docs copy is out of sync"
+cmp -s \
+  "$PACK/supabase/migrations/20261128110000_user_profiles_membership_write_protect.sql" \
+  "$PACK/docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql" \
+  || die "Migration 01 docs copy is out of sync"
+cmp -s \
+  "$PACK/supabase/migrations/20261128120000_family_household_reminders.sql" \
+  "$PACK/docs/sql/02_20261128120000_family_household_reminders.sql" \
+  || die "Migration 02 docs copy is out of sync"
+
+running="$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)"
+network="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$CONTAINER" 2>/dev/null || true)"
+ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$CONTAINER" 2>/dev/null || true)"
+bindings="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$CONTAINER" 2>/dev/null || true)"
+[[ "$running" == "true" ]] || die "Container $CONTAINER is not running"
+[[ "$network" == "none" ]] || die "Container network mode is $network, expected none"
+[[ "$ports" == "{}" || "$ports" == "null" || "$ports" == "" ]] || die "Container has published ports: $ports"
+[[ "$bindings" == "{}" || "$bindings" == "null" || "$bindings" == "map[]" || "$bindings" == "" ]] || die "Container has port bindings: $bindings"
+
+psql_cmd() {
+  docker exec -i "$CONTAINER" psql -X -U "$USER_ROLE" -d "$DB" -v ON_ERROR_STOP=1
+}
+
+render_sql() {
+  local file="$1"
+  local stage="${2:-before_00}"
+  sed -e "s/__FIRE_NEPAL_STAGE__/${stage}/g" -e "s/__FIRE_NEPAL_DB__/${DB}/g" "$file"
+}
+
+echo "=== Database identity ==="
+actual_db="$(docker exec -i "$CONTAINER" psql -X -U "$USER_ROLE" -d "$DB" -tA -c 'select current_database();')"
+[[ "$actual_db" == "$DB" ]] || die "Connected to $actual_db, expected $DB"
+[[ "$actual_db" != "postgres" ]] || die "Refusing database postgres"
+
+echo "=== PREFLIGHT before Migration 00 ==="
+{
+  echo "begin read only;"
+  render_sql "$PACK/docs/sql/prod-preflight-readonly.sql" before_00
+  echo "commit;"
+} | psql_cmd
 
 if [[ "${CONFIRM:-}" != "YES" ]]; then
   echo
-  echo "DDL not applied. Re-run with CONFIRM=YES to apply migrations then post-verify + regression."
-  echo "Example:"
-  echo "  CONFIRM=YES $0"
+  echo "Read-only preflight finished. No DDL was applied."
+  echo "Persistent apply requires CONFIRM=YES and this same pack directory."
   exit 0
 fi
 
-echo "=== APPLY 105000 ensure columns ==="
-psql_i < "$F0"
-echo "=== APPLY 110000 membership protect ==="
-psql_i < "$F1"
-echo "=== APPLY 120000 family households ==="
-psql_i < "$F2"
+echo "=== Failure injection must roll back ==="
+schema_marker() {
+  docker exec -i "$CONTAINER" psql -X -U "$USER_ROLE" -d "$DB" -tA -c "select (to_regclass('public.family_households') is not null)::text || ',' || (exists (select 1 from information_schema.columns where table_schema='public' and table_name='user_profiles' and column_name='membership_suspended_at'))::text;"
+}
+schema_before="$(schema_marker)"
+set +e
+{
+  echo "begin;"
+  cat "$PACK/docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql"
+  cat "$PACK/docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql"
+  cat "$PACK/docs/sql/02_20261128120000_family_household_reminders.sql"
+  echo "select 1/0;"
+  echo "commit;"
+} | psql_cmd
+inject_status=$?
+set -e
+[[ "$inject_status" -ne 0 ]] || die "Failure injection committed"
+schema_after="$(schema_marker)"
+[[ "$schema_before" == "$schema_after" ]] || die "Failure injection left schema changes behind (before=$schema_before after=$schema_after)"
 
-echo "=== POST VERIFY ==="
-psql_i < "$POST"
+echo "=== Apply migrations atomically ==="
+{
+  echo "begin;"
+  render_sql "$PACK/docs/sql/prod-preflight-readonly.sql" before_00
+  cat "$PACK/docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql"
+  render_sql "$PACK/docs/sql/prod-preflight-readonly.sql" after_00
+  cat "$PACK/docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql"
+  render_sql "$PACK/docs/sql/prod-preflight-readonly.sql" before_02
+  cat "$PACK/docs/sql/02_20261128120000_family_household_reminders.sql"
+  echo "commit;"
+} | psql_cmd
 
-echo "=== REGRESSION (transactional rollback) ==="
-psql_i < "$ROOT/scripts/firenepal-restore-regression.sql"
+echo "=== Post-migration verification ==="
+{
+  echo "begin read only;"
+  render_sql "$PACK/docs/sql/prod-post-migration-verify-readonly.sql" before_00
+  echo "commit;"
+} | psql_cmd
 
-echo "DONE"
+echo "=== Idempotent re-apply ==="
+{
+  echo "begin;"
+  cat "$PACK/docs/sql/00_20261128105000_user_profiles_membership_access_flags_ensure.sql"
+  cat "$PACK/docs/sql/01_20261128110000_user_profiles_membership_write_protect.sql"
+  cat "$PACK/docs/sql/02_20261128120000_family_household_reminders.sql"
+  echo "commit;"
+} | psql_cmd
+
+echo "=== Regression ==="
+psql_cmd < "$PACK/scripts/firenepal-restore-regression.sql"
+
+if [[ "$DB" == firenepal_sec_* ]]; then
+  echo "=== Multi-session concurrency ==="
+  FIRENEPAL_DB_CONTAINER="$CONTAINER" FIRENEPAL_DB_NAME="$DB" FIRENEPAL_DB_USER="$USER_ROLE" \
+    bash "$PACK/scripts/firenepal-restore-concurrency.sh"
+else
+  echo "=== Multi-session concurrency skipped on $DB ==="
+fi
+
+echo "=== Safe feature rollback (transaction rolled back) ==="
+{
+  echo "begin;"
+  cat "$PACK/docs/sql/prod-family-rollback-safe-feature.sql"
+  echo "do \$\$ begin"
+  echo "  if fire_nepal_private.family_household_enabled() then"
+  echo "    raise exception 'safe rollback left the feature enabled';"
+  echo "  end if;"
+  echo "  if has_function_privilege('authenticated', 'public.create_family_household(text)', 'EXECUTE') then"
+  echo "    raise exception 'safe rollback left create_family_household executable';"
+  echo "  end if;"
+  echo "  if to_regclass('public.family_households') is null then"
+  echo "    raise exception 'safe rollback dropped family data';"
+  echo "  end if;"
+  echo "end \$\$;"
+  echo "rollback;"
+} | psql_cmd
+
+echo "=== Destructive rollback (transaction rolled back) ==="
+{
+  echo "begin;"
+  profiles_before="$(docker exec -i "$CONTAINER" psql -X -U "$USER_ROLE" -d "$DB" -tA -c 'select count(*) from public.user_profiles;')"
+  echo "select count(*) as profiles_before from public.user_profiles;"
+  cat "$PACK/docs/sql/prod-family-rollback-destructive.sql"
+  echo "do \$\$ begin"
+  echo "  if to_regclass('public.family_households') is not null then"
+  echo "    raise exception 'destructive rollback left family_households';"
+  echo "  end if;"
+  echo "  if to_regclass('public.user_profiles') is null or to_regclass('public.scheduled_reminders') is null then"
+  echo "    raise exception 'destructive rollback removed unrelated tables';"
+  echo "  end if;"
+  echo "  if to_regprocedure('fire_nepal_private.user_profiles_protect_membership_columns()') is null then"
+  echo "    raise exception 'destructive rollback removed membership protection';"
+  echo "  end if;"
+  echo "  if (select count(*) from public.user_profiles) <> ${profiles_before} then"
+  echo "    raise exception 'destructive rollback changed user_profiles row count';"
+  echo "  end if;"
+  echo "end \$\$;"
+  echo "rollback;"
+} | psql_cmd
+
+echo "=== Legacy rollback path must refuse ==="
+set +e
+psql_cmd < "$PACK/docs/sql/prod-family-rollback-nondestructive.sql"
+legacy_status=$?
+set -e
+[[ "$legacy_status" -ne 0 ]] || die "Legacy rollback script did not refuse"
+
+echo "DONE local verification on $DB. Production was not contacted."

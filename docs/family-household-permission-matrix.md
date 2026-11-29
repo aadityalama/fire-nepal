@@ -27,6 +27,7 @@ Authenticated **INSERT / UPDATE / DELETE / TRUNCATE / REFERENCES / TRIGGER** are
 | `is_active_family_household_member(h,u)` | yes | yes | Authenticated may only probe `u = auth.uid()` |
 | `user_has_active_elite_entitlement(u)` | yes | yes | Authenticated may only probe self |
 | `is_family_household_owner(h,u)` | yes | yes | Authenticated may only probe self |
+| `claim_family_ping_batch(household, actor, key)` | no | yes | Fixed 900s cooldown and 6/hour. No caller-supplied limits. |
 
 ## Trusted server workflows (service_role after API authz)
 
@@ -34,6 +35,15 @@ Invite create/revoke, member remove, reminder share/revoke, notify batch + notif
 
 ## Product Elite policy (subject to approval)
 
-- Household **owners** require active Elite (`membership_plan = elite`, not suspended/archived/expired).
+- Household **owners** require active Elite (`membership_plan = elite`, not suspended, archived, or expired). Null expiry on Elite stays active.
 - Invited **members** do not require Elite.
 - Personal Smart Reminders remain unrestricted.
+- `fire_nepal.family_member_write` and `fire_nepal.membership_write` are not authorization.
+
+## Owner Elite lapse
+
+No household, member, invitation, share, reminder, or notification rows are deleted when the owner's Elite membership expires, is suspended, archived, or downgraded. The owner can no longer create a household, invite, share, or notify. Existing member flags stay as they are. Whether members should also lose access when the owner loses Elite is not changed here and needs project-owner approval.
+
+## Notify claim
+
+`claim_family_ping_batch` is service-role only. The API must verify the signed-in user, active membership, and `can_ping` (owners also need active Elite) before it calls the RPC. Cooldown and hourly limits are not client arguments. Idempotency is scoped to household and actor. Rate-limit denials do not insert rows.

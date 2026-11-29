@@ -143,7 +143,7 @@ create table if not exists public.family_ping_batches (
   id uuid primary key default gen_random_uuid (),
   household_id uuid not null references public.family_households (id) on delete cascade,
   actor_user_id uuid not null references auth.users (id) on delete cascade,
-  idempotency_key text not null unique,
+  idempotency_key text not null,
   reminder_count integer not null default 0,
   recipient_count integer not null default 0,
   email_sent integer not null default 0,
@@ -162,16 +162,68 @@ create index if not exists family_ping_batches_actor_created_idx
   on public.family_ping_batches (actor_user_id, created_at desc);
 
 -- ---------------------------------------------------------------------------
--- Helpers (SECURITY DEFINER, locked search_path)
+-- Helpers. End-user RPCs stay in public. Trigger helpers stay in
+-- fire_nepal_private so PostgREST does not expose them.
+-- search_path is pg_catalog, public. Sensitive references are schema-qualified.
+-- fire_nepal.family_member_write is not an authorization mechanism.
+--
+-- Owner Elite lapse (existing behavior, not a new policy):
+--   Household, member, invitation, share, and reminder rows are not deleted
+--   when the owner's Elite membership expires, is suspended, archived, or
+--   downgraded. The owner can no longer create a household, invite, share, or
+--   notify. Existing member flags are left as they are. Whether members should
+--   also lose access when the owner loses Elite requires project-owner approval.
 -- ---------------------------------------------------------------------------
 
--- Elite entitlement from user_profiles SOT (mirrors accessPlan gate; product-approved Elite owner rule).
+create schema if not exists fire_nepal_private;
+revoke all on schema fire_nepal_private from public;
+grant usage on schema fire_nepal_private to authenticated, service_role;
+
+create table if not exists fire_nepal_private.feature_gates (
+  feature_key text primary key,
+  enabled boolean not null default false,
+  note text not null,
+  updated_at timestamptz not null default now()
+);
+
+insert into fire_nepal_private.feature_gates (feature_key, enabled, note)
+values (
+  'family_household',
+  true,
+  'Disable via the safe feature rollback. Data is retained.'
+)
+on conflict (feature_key) do nothing;
+
+revoke all on table fire_nepal_private.feature_gates from public, anon, authenticated, service_role;
+
+create or replace function fire_nepal_private.family_household_enabled()
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog
+as $$
+  select coalesce(
+    (select g.enabled from fire_nepal_private.feature_gates g where g.feature_key = 'family_household'),
+    false
+  );
+$$;
+
+revoke all on function fire_nepal_private.family_household_enabled() from public, anon;
+grant execute on function fire_nepal_private.family_household_enabled() to authenticated, service_role;
+
+alter table public.family_ping_batches
+  drop constraint if exists family_ping_batches_idempotency_key_key;
+
+create unique index if not exists family_ping_batches_household_actor_idem_uidx
+  on public.family_ping_batches (household_id, actor_user_id, idempotency_key);
+
 create or replace function public.user_has_active_elite_entitlement(p_user_id uuid)
 returns boolean
 language plpgsql
 stable
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 declare
   v_plan text;
@@ -182,8 +234,10 @@ begin
   if p_user_id is null then
     return false;
   end if;
-  -- Prevent arbitrary entitlement probes: only self (or service_role callers).
   if auth.role() = 'authenticated' and auth.uid() is distinct from p_user_id then
+    return false;
+  end if;
+  if auth.role() = 'anon' then
     return false;
   end if;
 
@@ -205,6 +259,7 @@ begin
   if v_plan is distinct from 'elite' then
     return false;
   end if;
+  -- Null expiry on a paid plan stays active. A past expiry does not.
   if v_expiry is not null and v_expiry < now() then
     return false;
   end if;
@@ -212,23 +267,27 @@ begin
 end;
 $$;
 
-revoke all on function public.user_has_active_elite_entitlement(uuid) from public;
-grant execute on function public.user_has_active_elite_entitlement(uuid) to authenticated;
-grant execute on function public.user_has_active_elite_entitlement(uuid) to service_role;
+revoke all on function public.user_has_active_elite_entitlement(uuid) from public, anon;
+grant execute on function public.user_has_active_elite_entitlement(uuid) to authenticated, service_role;
 
--- Active membership predicate — authenticated callers may only query their own user_id.
 create or replace function public.is_active_family_household_member(p_household_id uuid, p_user_id uuid)
 returns boolean
 language plpgsql
 stable
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 begin
   if p_household_id is null or p_user_id is null then
     return false;
   end if;
+  if auth.role() in ('anon') then
+    return false;
+  end if;
   if auth.role() = 'authenticated' and auth.uid() is distinct from p_user_id then
+    return false;
+  end if;
+  if auth.role() is null and current_user in ('anon', 'authenticated', 'authenticator') then
     return false;
   end if;
   return exists (
@@ -241,22 +300,27 @@ begin
 end;
 $$;
 
-revoke all on function public.is_active_family_household_member(uuid, uuid) from public;
-grant execute on function public.is_active_family_household_member(uuid, uuid) to authenticated;
-grant execute on function public.is_active_family_household_member(uuid, uuid) to service_role;
+revoke all on function public.is_active_family_household_member(uuid, uuid) from public, anon;
+grant execute on function public.is_active_family_household_member(uuid, uuid) to authenticated, service_role;
 
 create or replace function public.is_family_household_owner(p_household_id uuid, p_user_id uuid)
 returns boolean
 language plpgsql
 stable
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 begin
   if p_household_id is null or p_user_id is null then
     return false;
   end if;
+  if auth.role() = 'anon' then
+    return false;
+  end if;
   if auth.role() = 'authenticated' and auth.uid() is distinct from p_user_id then
+    return false;
+  end if;
+  if auth.role() is null and current_user in ('anon', 'authenticated', 'authenticator') then
     return false;
   end if;
   return exists (
@@ -268,231 +332,72 @@ begin
 end;
 $$;
 
-revoke all on function public.is_family_household_owner(uuid, uuid) from public;
-grant execute on function public.is_family_household_owner(uuid, uuid) to authenticated;
-grant execute on function public.is_family_household_owner(uuid, uuid) to service_role;
+revoke all on function public.is_family_household_owner(uuid, uuid) from public, anon;
+grant execute on function public.is_family_household_owner(uuid, uuid) to authenticated, service_role;
 
--- Atomic household + owner membership (Elite required at DB layer).
-create or replace function public.create_family_household(p_name text)
-returns public.family_households
+create or replace function fire_nepal_private.family_household_members_protect_privileges()
+returns trigger
 language plpgsql
-security definer
-set search_path = public
+security invoker
+set search_path = pg_catalog, public
 as $$
-declare
-  v_uid uuid := auth.uid();
-  v_name text := nullif(trim(coalesce(p_name, '')), '');
-  v_row public.family_households;
 begin
-  if v_uid is null then
-    raise exception 'Authentication required' using errcode = '42501';
+  if tg_name is null then
+    raise exception 'direct calls are not allowed' using errcode = '42501';
   end if;
-  if v_name is null or char_length(v_name) > 120 then
-    raise exception 'Household name is required (1-120 characters)' using errcode = '22023';
+  -- Ignore fire_nepal.family_member_write. Owner-definer RPCs run as the
+  -- migration owner and are allowed only after those RPCs authorize the action.
+  if fire_nepal_private.statement_is_trusted(true) then
+    return new;
   end if;
-  if not public.user_has_active_elite_entitlement(v_uid) then
-    raise exception 'Elite membership required to create a family household' using errcode = '42501';
+  if tg_op = 'INSERT' then
+    raise exception 'Direct member inserts are not allowed' using errcode = '42501';
   end if;
-  if exists (select 1 from public.family_households h where h.owner_user_id = v_uid) then
-    raise exception 'You already own a household' using errcode = '23505';
+  if tg_op = 'UPDATE' then
+    if new.household_id is distinct from old.household_id
+      or new.user_id is distinct from old.user_id
+      or new.role is distinct from old.role
+      or new.status is distinct from old.status
+      or new.can_view_shared is distinct from old.can_view_shared
+      or new.can_edit_shared is distinct from old.can_edit_shared
+      or new.can_mark_paid is distinct from old.can_mark_paid
+      or new.can_ping is distinct from old.can_ping
+      or new.removed_at is distinct from old.removed_at then
+      raise exception 'Member privilege fields are not directly updatable' using errcode = '42501';
+    end if;
   end if;
-
-  insert into public.family_households (name, owner_user_id)
-  values (v_name, v_uid)
-  returning * into v_row;
-
-  insert into public.family_household_members (
-    household_id, user_id, role,
-    can_view_shared, can_edit_shared, can_mark_paid, can_ping, status
-  ) values (
-    v_row.id, v_uid, 'owner',
-    true, true, true, true, 'active'
-  );
-
-  return v_row;
+  return new;
 end;
 $$;
 
-revoke all on function public.create_family_household(text) from public;
-grant execute on function public.create_family_household(text) to authenticated;
-grant execute on function public.create_family_household(text) to service_role;
+revoke all on function fire_nepal_private.family_household_members_protect_privileges() from public, anon;
+grant execute on function fire_nepal_private.family_household_members_protect_privileges() to authenticated, service_role;
 
--- Atomic invitation accept: validates email/token/expiry/status; single-use; FOR UPDATE.
-create or replace function public.accept_family_household_invitation(p_token_hash text)
-returns uuid
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_uid uuid := auth.uid();
-  v_email text;
-  v_invite public.family_household_invitations%rowtype;
-  v_member_id uuid;
-  v_consumed text;
-begin
-  if v_uid is null then
-    raise exception 'Authentication required' using errcode = '42501';
-  end if;
-  if p_token_hash is null or char_length(p_token_hash) < 32 then
-    raise exception 'Invalid invitation token' using errcode = '22023';
-  end if;
+drop trigger if exists family_household_members_protect_privileges on public.family_household_members;
+drop function if exists public.family_household_members_protect_privileges();
+create trigger family_household_members_protect_privileges
+  before insert or update on public.family_household_members
+  for each row
+  execute function fire_nepal_private.family_household_members_protect_privileges();
 
-  select lower(coalesce(u.email, '')) into v_email
-  from auth.users u
-  where u.id = v_uid;
-  if v_email is null or v_email = '' then
-    raise exception 'Account email required' using errcode = '22023';
-  end if;
-
-  select *
-  into v_invite
-  from public.family_household_invitations i
-  where i.token_hash = p_token_hash
-  for update;
-
-  if not found then
-    raise exception 'Invitation not found' using errcode = 'P0002';
-  end if;
-  if v_invite.status is distinct from 'pending' then
-    raise exception 'Invitation is %', v_invite.status using errcode = '23505';
-  end if;
-  if v_invite.expires_at < now() then
-    update public.family_household_invitations
-      set status = 'expired'
-      where id = v_invite.id and status = 'pending';
-    raise exception 'Invitation expired' using errcode = '22023';
-  end if;
-  if lower(trim(v_invite.email)) is distinct from v_email then
-    raise exception 'Sign in with the invited email address to accept' using errcode = '42501';
-  end if;
-  if not exists (select 1 from public.family_households h where h.id = v_invite.household_id) then
-    raise exception 'Household not found' using errcode = 'P0002';
-  end if;
-
-  select m.id into v_member_id
-  from public.family_household_members m
-  where m.household_id = v_invite.household_id
-    and m.user_id = v_uid
-  for update;
-
-  if v_member_id is not null then
-    update public.family_household_members
-    set
-      status = 'active',
-      removed_at = null,
-      role = 'member',
-      can_view_shared = true,
-      can_edit_shared = false,
-      can_mark_paid = true,
-      can_ping = false,
-      joined_at = now()
-    where id = v_member_id
-      and role is distinct from 'owner';
-  else
-    insert into public.family_household_members (
-      household_id, user_id, role,
-      can_view_shared, can_edit_shared, can_mark_paid, can_ping, status
-    ) values (
-      v_invite.household_id, v_uid, 'member',
-      true, false, true, false, 'active'
-    );
-  end if;
-
-  -- Overwrite hash with unguessable single-use value (raw invite token never stored).
-  v_consumed := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
-
-  update public.family_household_invitations
-  set
-    status = 'accepted',
-    accepted_by = v_uid,
-    accepted_at = now(),
-    token_hash = v_consumed
-  where id = v_invite.id
-    and status = 'pending';
-
-  if not found then
-    raise exception 'Invitation already consumed' using errcode = '23505';
-  end if;
-
-  return v_invite.household_id;
-end;
-$$;
-
-revoke all on function public.accept_family_household_invitation(text) from public;
-grant execute on function public.accept_family_household_invitation(text) to authenticated;
-
--- Member self-leave only (cannot reactivate; cannot change privileges).
-create or replace function public.leave_family_household(p_household_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_uid uuid := auth.uid();
-  v_role text;
-begin
-  if v_uid is null then
-    raise exception 'Authentication required' using errcode = '42501';
-  end if;
-  select m.role into v_role
-  from public.family_household_members m
-  where m.household_id = p_household_id
-    and m.user_id = v_uid
-    and m.status = 'active'
-  for update;
-  if v_role is null then
-    raise exception 'Not a household member' using errcode = 'P0002';
-  end if;
-  if v_role = 'owner' then
-    raise exception 'Owners cannot leave — transfer ownership or delete the household' using errcode = '22023';
-  end if;
-  update public.family_household_members
-  set status = 'removed', removed_at = now()
-  where household_id = p_household_id
-    and user_id = v_uid
-    and status = 'active';
-end;
-$$;
-
-revoke all on function public.leave_family_household(uuid) from public;
-grant execute on function public.leave_family_household(uuid) to authenticated;
-
--- Recipients may only set read_at on their own notifications.
-create or replace function public.mark_family_notification_read(p_notification_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_uid uuid := auth.uid();
-begin
-  if v_uid is null then
-    raise exception 'Authentication required' using errcode = '42501';
-  end if;
-  update public.family_notifications
-  set read_at = coalesce(read_at, now())
-  where id = p_notification_id
-    and recipient_user_id = v_uid;
-  if not found then
-    raise exception 'Notification not found' using errcode = 'P0002';
-  end if;
-end;
-$$;
-
-revoke all on function public.mark_family_notification_read(uuid) from public;
-grant execute on function public.mark_family_notification_read(uuid) to authenticated;
-
--- Freeze share identity columns after insert.
-create or replace function public.family_reminder_shares_protect_identity()
+create or replace function fire_nepal_private.family_reminder_shares_protect_identity()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 begin
+  if tg_name is null then
+    raise exception 'direct calls are not allowed' using errcode = '42501';
+  end if;
+  if not exists (
+    select 1
+    from public.scheduled_reminders r
+    where r.id = new.reminder_id
+      and r.user_id = new.shared_by
+  ) then
+    raise exception 'Shared reminder must belong to shared_by' using errcode = '42501';
+  end if;
   if tg_op = 'UPDATE' then
     if new.reminder_id is distinct from old.reminder_id
       or new.household_id is distinct from old.household_id
@@ -504,73 +409,31 @@ begin
 end;
 $$;
 
+revoke all on function fire_nepal_private.family_reminder_shares_protect_identity() from public, anon;
+grant execute on function fire_nepal_private.family_reminder_shares_protect_identity() to authenticated, service_role;
+
 drop trigger if exists family_reminder_shares_protect_identity on public.family_reminder_shares;
+drop function if exists public.family_reminder_shares_protect_identity();
 create trigger family_reminder_shares_protect_identity
-  before update on public.family_reminder_shares
+  before insert or update on public.family_reminder_shares
   for each row
-  execute function public.family_reminder_shares_protect_identity();
+  execute function fire_nepal_private.family_reminder_shares_protect_identity();
 
--- Freeze member identity / privilege columns against non-definer direct updates.
--- SECURITY DEFINER RPCs and service_role still pass (trigger runs as table owner in typical setups;
--- we allow updates only when session role is service_role OR current_user owns the function path
--- via a GUC set by our definer functions).
-create or replace function public.family_household_members_protect_privileges()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_bypass text := current_setting('fire_nepal.family_member_write', true);
-begin
-  if coalesce(v_bypass, '') = '1' then
-    return new;
-  end if;
-  -- service_role (PostgREST) bypass for trusted server workflows
-  if auth.role() = 'service_role' then
-    return new;
-  end if;
-  if tg_op = 'UPDATE' then
-    if new.household_id is distinct from old.household_id
-      or new.user_id is distinct from old.user_id
-      or new.role is distinct from old.role
-      or new.can_view_shared is distinct from old.can_view_shared
-      or new.can_edit_shared is distinct from old.can_edit_shared
-      or new.can_mark_paid is distinct from old.can_mark_paid
-      or new.can_ping is distinct from old.can_ping
-      or new.status is distinct from old.status
-      or new.removed_at is distinct from old.removed_at then
-      raise exception 'Member privilege fields are not directly updatable' using errcode = '42501';
-    end if;
-  end if;
-  if tg_op = 'INSERT' then
-    if auth.role() is distinct from 'service_role' and coalesce(v_bypass, '') is distinct from '1' then
-      raise exception 'Direct member inserts are not allowed' using errcode = '42501';
-    end if;
-  end if;
-  return new;
-end;
-$$;
-
-drop trigger if exists family_household_members_protect_privileges on public.family_household_members;
-create trigger family_household_members_protect_privileges
-  before insert or update on public.family_household_members
-  for each row
-  execute function public.family_household_members_protect_privileges();
-
--- Allow SECURITY DEFINER RPCs to write members by setting a transaction-local GUC.
 create or replace function public.create_family_household(p_name text)
 returns public.family_households
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 declare
   v_uid uuid := auth.uid();
-  v_name text := nullif(trim(coalesce(p_name, '')), '');
+  v_name text := nullif(btrim(coalesce(p_name, '')), '');
   v_row public.family_households;
 begin
-  if v_uid is null then
+  if not fire_nepal_private.family_household_enabled() then
+    raise exception 'Family Household is temporarily disabled' using errcode = '42501';
+  end if;
+  if auth.role() is distinct from 'authenticated' or v_uid is null then
     raise exception 'Authentication required' using errcode = '42501';
   end if;
   if v_name is null or char_length(v_name) > 120 then
@@ -579,11 +442,10 @@ begin
   if not public.user_has_active_elite_entitlement(v_uid) then
     raise exception 'Elite membership required to create a family household' using errcode = '42501';
   end if;
+  perform pg_catalog.pg_advisory_xact_lock(911281201, hashtext(v_uid::text));
   if exists (select 1 from public.family_households h where h.owner_user_id = v_uid) then
     raise exception 'You already own a household' using errcode = '23505';
   end if;
-
-  perform set_config('fire_nepal.family_member_write', '1', true);
 
   insert into public.family_households (name, owner_user_id)
   values (v_name, v_uid)
@@ -596,64 +458,93 @@ begin
     v_row.id, v_uid, 'owner',
     true, true, true, true, 'active'
   );
-
   return v_row;
+exception
+  when unique_violation then
+    raise exception 'You already own a household' using errcode = '23505';
 end;
 $$;
 
+revoke all on function public.create_family_household(text) from public, anon;
+grant execute on function public.create_family_household(text) to authenticated, service_role;
+
+drop function if exists public.accept_family_household_invitation(text);
+
+-- Returns jsonb so an expired invitation can be marked and committed.
+-- Raising after that update would roll the status change back.
+-- Success: {"ok":true,"householdId":"..."}.
+-- Expired: {"ok":false,"code":"expired"} (status is persisted when the caller commits).
+-- Other authorization failures raise and roll back.
 create or replace function public.accept_family_household_invitation(p_token_hash text)
-returns uuid
+returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 declare
   v_uid uuid := auth.uid();
   v_email text;
+  v_confirmed timestamptz;
   v_invite public.family_household_invitations%rowtype;
   v_member public.family_household_members%rowtype;
   v_consumed text;
+  v_updated integer;
 begin
-  if v_uid is null then
+  if not fire_nepal_private.family_household_enabled() then
+    raise exception 'Family Household is temporarily disabled' using errcode = '42501';
+  end if;
+  if auth.role() is distinct from 'authenticated' or v_uid is null then
     raise exception 'Authentication required' using errcode = '42501';
   end if;
-  if p_token_hash is null or char_length(p_token_hash) < 32 then
+  if p_token_hash is null or char_length(btrim(p_token_hash)) < 32 then
     raise exception 'Invalid invitation token' using errcode = '22023';
   end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'auth' and table_name = 'users' and column_name = 'email_confirmed_at'
+  ) then
+    raise exception 'Verified email required to accept an invitation' using errcode = '42501';
+  end if;
 
-  select lower(coalesce(u.email, '')) into v_email
+  select lower(btrim(coalesce(u.email, ''))), u.email_confirmed_at
+    into v_email, v_confirmed
   from auth.users u
   where u.id = v_uid;
   if v_email is null or v_email = '' then
     raise exception 'Account email required' using errcode = '22023';
   end if;
+  if v_confirmed is null then
+    raise exception 'Verified email required to accept an invitation' using errcode = '42501';
+  end if;
 
   select *
-  into v_invite
+    into v_invite
   from public.family_household_invitations i
-  where i.token_hash = p_token_hash
+  where i.token_hash = btrim(p_token_hash)
   for update;
 
   if not found then
     raise exception 'Invitation not found' using errcode = 'P0002';
   end if;
+  if v_invite.status = 'revoked' or v_invite.revoked_at is not null then
+    raise exception 'Invitation is revoked' using errcode = '42501';
+  end if;
   if v_invite.status is distinct from 'pending' then
     raise exception 'Invitation is %', v_invite.status using errcode = '23505';
   end if;
-  if v_invite.expires_at < now() then
+  if v_invite.expires_at <= now() then
     update public.family_household_invitations
       set status = 'expired'
-      where id = v_invite.id and status = 'pending';
-    raise exception 'Invitation expired' using errcode = '22023';
+      where id = v_invite.id
+        and status = 'pending';
+    return jsonb_build_object('ok', false, 'code', 'expired');
   end if;
-  if lower(trim(v_invite.email)) is distinct from v_email then
+  if lower(btrim(v_invite.email)) is distinct from v_email then
     raise exception 'Sign in with the invited email address to accept' using errcode = '42501';
   end if;
   if not exists (select 1 from public.family_households h where h.id = v_invite.household_id) then
     raise exception 'Household not found' using errcode = 'P0002';
   end if;
-
-  perform set_config('fire_nepal.family_member_write', '1', true);
 
   select * into v_member
   from public.family_household_members m
@@ -665,17 +556,28 @@ begin
     if v_member.role = 'owner' then
       raise exception 'Owner membership cannot be altered via invitation' using errcode = '42501';
     end if;
-    update public.family_household_members
-    set
-      status = 'active',
-      removed_at = null,
-      role = 'member',
-      can_view_shared = true,
-      can_edit_shared = false,
-      can_mark_paid = true,
-      can_ping = false,
-      joined_at = now()
-    where id = v_member.id;
+    if v_member.status = 'active' then
+      null; -- keep the active member's existing permissions
+    elsif v_member.status = 'removed' then
+      update public.family_household_members
+      set
+        status = 'active',
+        removed_at = null,
+        role = 'member',
+        can_view_shared = true,
+        can_edit_shared = false,
+        can_mark_paid = true,
+        can_ping = false,
+        joined_at = now()
+      where id = v_member.id
+        and role is distinct from 'owner';
+      get diagnostics v_updated = row_count;
+      if v_updated <> 1 then
+        raise exception 'Removed member could not be reactivated' using errcode = '42501';
+      end if;
+    else
+      raise exception 'Member cannot be reactivated' using errcode = '42501';
+    end if;
   else
     insert into public.family_household_members (
       household_id, user_id, role,
@@ -686,9 +588,7 @@ begin
     );
   end if;
 
-  -- Overwrite hash with unguessable single-use value (raw invite token never stored).
   v_consumed := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
-
   update public.family_household_invitations
   set
     status = 'accepted',
@@ -696,27 +596,35 @@ begin
     accepted_at = now(),
     token_hash = v_consumed
   where id = v_invite.id
-    and status = 'pending';
-
-  if not found then
+    and status = 'pending'
+    and token_hash = btrim(p_token_hash);
+  get diagnostics v_updated = row_count;
+  if v_updated <> 1 then
     raise exception 'Invitation already consumed' using errcode = '23505';
   end if;
 
-  return v_invite.household_id;
+  return jsonb_build_object('ok', true, 'householdId', v_invite.household_id);
 end;
 $$;
+
+revoke all on function public.accept_family_household_invitation(text) from public, anon, service_role;
+grant execute on function public.accept_family_household_invitation(text) to authenticated;
 
 create or replace function public.leave_family_household(p_household_id uuid)
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 declare
   v_uid uuid := auth.uid();
   v_role text;
+  v_updated integer;
 begin
-  if v_uid is null then
+  if not fire_nepal_private.family_household_enabled() then
+    raise exception 'Family Household is temporarily disabled' using errcode = '42501';
+  end if;
+  if auth.role() is distinct from 'authenticated' or v_uid is null then
     raise exception 'Authentication required' using errcode = '42501';
   end if;
   select m.role into v_role
@@ -731,14 +639,51 @@ begin
   if v_role = 'owner' then
     raise exception 'Owners cannot leave — transfer ownership or delete the household' using errcode = '22023';
   end if;
-  perform set_config('fire_nepal.family_member_write', '1', true);
   update public.family_household_members
   set status = 'removed', removed_at = now()
   where household_id = p_household_id
     and user_id = v_uid
-    and status = 'active';
+    and status = 'active'
+    and role is distinct from 'owner';
+  get diagnostics v_updated = row_count;
+  if v_updated <> 1 then
+    raise exception 'Not a household member' using errcode = 'P0002';
+  end if;
 end;
 $$;
+
+revoke all on function public.leave_family_household(uuid) from public, anon, service_role;
+grant execute on function public.leave_family_household(uuid) to authenticated;
+
+create or replace function public.mark_family_notification_read(p_notification_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_updated integer;
+begin
+  if not fire_nepal_private.family_household_enabled() then
+    raise exception 'Family Household is temporarily disabled' using errcode = '42501';
+  end if;
+  if auth.role() is distinct from 'authenticated' or v_uid is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+  update public.family_notifications
+  set read_at = coalesce(read_at, now())
+  where id = p_notification_id
+    and recipient_user_id = v_uid;
+  get diagnostics v_updated = row_count;
+  if v_updated <> 1 then
+    raise exception 'Notification not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+revoke all on function public.mark_family_notification_read(uuid) from public, anon, service_role;
+grant execute on function public.mark_family_notification_read(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Least-privilege grants
@@ -751,18 +696,22 @@ revoke all on table public.family_notifications from public, anon, authenticated
 revoke all on table public.family_notification_deliveries from public, anon, authenticated;
 revoke all on table public.family_ping_batches from public, anon, authenticated;
 
--- Authenticated: SELECT only (mutations via RPCs or service_role server workflows)
 grant select on table public.family_households to authenticated;
 grant select on table public.family_household_members to authenticated;
 grant select (
   id, household_id, email, invited_by, status, expires_at,
   accepted_by, accepted_at, revoked_at, created_at
 ) on table public.family_household_invitations to authenticated;
--- token_hash intentionally not granted to authenticated
+revoke select (token_hash) on table public.family_household_invitations from public, anon, authenticated;
+
 grant select on table public.family_reminder_shares to authenticated;
 grant select on table public.family_notifications to authenticated;
 grant select on table public.family_notification_deliveries to authenticated;
-grant select on table public.family_ping_batches to authenticated;
+grant select (
+  id, household_id, actor_user_id, reminder_count, recipient_count,
+  email_sent, email_failed, in_app_sent, status, created_at
+) on table public.family_ping_batches to authenticated;
+revoke select (summary, idempotency_key) on table public.family_ping_batches from public, anon, authenticated;
 
 grant all on table public.family_households to service_role;
 grant all on table public.family_household_members to service_role;
@@ -783,38 +732,33 @@ alter table public.family_notifications enable row level security;
 alter table public.family_notification_deliveries enable row level security;
 alter table public.family_ping_batches enable row level security;
 
-
--- Households: active members / owner can read. No direct authenticated INSERT/UPDATE/DELETE.
 drop policy if exists family_households_select on public.family_households;
-create policy family_households_select on public.family_households for select
-  to authenticated
+create policy family_households_select on public.family_households
+  for select to authenticated
   using (
     owner_user_id = auth.uid()
     or public.is_active_family_household_member(id, auth.uid())
   );
 
--- Members: visible to household peers or self (including removed self for transparency).
 drop policy if exists family_household_members_select on public.family_household_members;
-create policy family_household_members_select on public.family_household_members for select
-  to authenticated
+create policy family_household_members_select on public.family_household_members
+  for select to authenticated
   using (
     user_id = auth.uid()
     or public.is_active_family_household_member(household_id, auth.uid())
   );
 
--- Invitations: household members / inviter can list (token_hash not selectable via grants).
 drop policy if exists family_household_invitations_select on public.family_household_invitations;
-create policy family_household_invitations_select on public.family_household_invitations for select
-  to authenticated
+create policy family_household_invitations_select on public.family_household_invitations
+  for select to authenticated
   using (
     invited_by = auth.uid()
-    or public.is_active_family_household_member(household_id, auth.uid())
+    or public.is_family_household_owner(household_id, auth.uid())
   );
 
--- Shares: active shares visible to members with can_view_shared; sharer can always see own rows.
 drop policy if exists family_reminder_shares_select on public.family_reminder_shares;
-create policy family_reminder_shares_select on public.family_reminder_shares for select
-  to authenticated
+create policy family_reminder_shares_select on public.family_reminder_shares
+  for select to authenticated
   using (
     shared_by = auth.uid()
     or (
@@ -831,12 +775,10 @@ create policy family_reminder_shares_select on public.family_reminder_shares for
     )
   );
 
--- Reminder rows: members may SELECT (not UPDATE) reminders that are explicitly shared
--- to a household they actively belong to. Own-row policies remain OR'd with this.
 drop policy if exists "Members read explicitly shared reminders" on public.scheduled_reminders;
 create policy "Members read explicitly shared reminders"
-  on public.scheduled_reminders for select
-  to authenticated
+  on public.scheduled_reminders
+  for select to authenticated
   using (
     exists (
       select 1
@@ -845,96 +787,137 @@ create policy "Members read explicitly shared reminders"
         on m.household_id = s.household_id
        and m.user_id = auth.uid()
        and m.status = 'active'
-       and coalesce(m.can_view_shared, true) = true
+       and m.can_view_shared = true
       where s.reminder_id = scheduled_reminders.id
         and s.revoked_at is null
+        and s.shared_by = scheduled_reminders.user_id
     )
   );
 
--- Notifications: recipient only; no direct UPDATE (use mark_family_notification_read).
 drop policy if exists family_notifications_select on public.family_notifications;
-create policy family_notifications_select on public.family_notifications for select
-  to authenticated
+create policy family_notifications_select on public.family_notifications
+  for select to authenticated
   using (recipient_user_id = auth.uid());
 
 drop policy if exists family_notifications_update on public.family_notifications;
--- intentionally no authenticated UPDATE policy
 
 drop policy if exists family_notification_deliveries_select on public.family_notification_deliveries;
-create policy family_notification_deliveries_select on public.family_notification_deliveries for select
-  to authenticated
+create policy family_notification_deliveries_select on public.family_notification_deliveries
+  for select to authenticated
   using (
     exists (
-      select 1 from public.family_notifications n
-      where n.id = notification_id and n.recipient_user_id = auth.uid()
+      select 1
+      from public.family_notifications n
+      where n.id = notification_id
+        and n.recipient_user_id = auth.uid()
     )
   );
 
 drop policy if exists family_ping_batches_select on public.family_ping_batches;
-create policy family_ping_batches_select on public.family_ping_batches for select
-  to authenticated
+create policy family_ping_batches_select on public.family_ping_batches
+  for select to authenticated
   using (
     actor_user_id = auth.uid()
-    or public.is_active_family_household_member(household_id, auth.uid())
+    or public.is_family_household_owner(household_id, auth.uid())
   );
 
--- Drop legacy permissive policies if re-applying on a dirty database.
 drop policy if exists family_households_insert on public.family_households;
 drop policy if exists family_households_update on public.family_households;
 drop policy if exists family_households_delete on public.family_households;
 drop policy if exists family_household_members_insert on public.family_household_members;
 drop policy if exists family_household_members_update on public.family_household_members;
+drop policy if exists family_household_members_delete on public.family_household_members;
 drop policy if exists family_household_invitations_insert on public.family_household_invitations;
 drop policy if exists family_household_invitations_update on public.family_household_invitations;
+drop policy if exists family_household_invitations_delete on public.family_household_invitations;
 drop policy if exists family_reminder_shares_insert on public.family_reminder_shares;
 drop policy if exists family_reminder_shares_update on public.family_reminder_shares;
+drop policy if exists family_reminder_shares_delete on public.family_reminder_shares;
+drop policy if exists family_notifications_insert on public.family_notifications;
+drop policy if exists family_ping_batches_insert on public.family_ping_batches;
+drop policy if exists family_ping_batches_update on public.family_ping_batches;
 
 -- ---------------------------------------------------------------------------
--- Atomic notify claim: advisory lock + cooldown + hourly cap + idempotency
+-- Notify claim. Backend-only: authenticated and anon have no EXECUTE.
+-- Cooldown (900s) and hourly cap (6) are server constants. Caller-supplied
+-- limits are not accepted. Idempotency is household + actor + key.
+-- Rate-limit denials do not insert rows. Pending claims count toward limits.
 -- ---------------------------------------------------------------------------
+drop function if exists public.claim_family_ping_batch(uuid, uuid, text, integer, integer);
+
 create or replace function public.claim_family_ping_batch(
   p_household_id uuid,
   p_actor_user_id uuid,
-  p_idempotency_key text,
-  p_cooldown_seconds integer default 900,
-  p_max_per_hour integer default 6
+  p_idempotency_key text
 )
 returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, public
 as $$
 declare
-  v_key text := left(trim(coalesce(p_idempotency_key, '')), 128);
+  c_cooldown_seconds constant integer := 900;
+  c_max_per_hour constant integer := 6;
+  c_stale interval := interval '15 minutes';
+  v_key text := left(btrim(coalesce(p_idempotency_key, '')), 128);
+  v_jwt text := nullif(btrim(coalesce(auth.role(), '')), '');
   v_existing public.family_ping_batches%rowtype;
-  v_last_at timestamptz;
+  v_member public.family_household_members%rowtype;
+  v_reuse boolean := false;
+  v_recent timestamptz;
   v_hour_count integer;
   v_remaining integer;
   v_id uuid;
-  v_lock_key integer;
 begin
+  if not fire_nepal_private.family_household_enabled() then
+    raise exception 'Family Household is temporarily disabled' using errcode = '42501';
+  end if;
   if p_household_id is null or p_actor_user_id is null then
     raise exception 'household and actor required' using errcode = '22023';
   end if;
-  if v_key is null or v_key = '' then
-    raise exception 'idempotencyKey required' using errcode = '22023';
+  if v_key !~ '^[A-Za-z0-9_.:-]{8,128}$' then
+    raise exception 'idempotencyKey is invalid' using errcode = '22023';
+  end if;
+  if v_jwt is distinct from 'service_role' then
+    if not (v_jwt is null and session_user in ('postgres', 'supabase_admin', 'supabase_auth_admin')) then
+      raise exception 'Family notify claim is not available to this caller' using errcode = '42501';
+    end if;
   end if;
 
-  -- Authenticated callers may only claim for themselves.
-  if auth.role() = 'authenticated' and auth.uid() is distinct from p_actor_user_id then
-    raise exception 'Cannot claim notify batch for another user' using errcode = '42501';
+  perform pg_catalog.pg_advisory_xact_lock(
+    911281200,
+    hashtext(p_household_id::text || ':' || p_actor_user_id::text)
+  );
+
+  select * into v_member
+  from public.family_household_members m
+  where m.household_id = p_household_id
+    and m.user_id = p_actor_user_id
+    and m.status = 'active';
+  if not found then
+    raise exception 'Active household membership required' using errcode = '42501';
   end if;
-  if auth.role() is distinct from 'service_role' and auth.role() is distinct from 'authenticated' then
-    raise exception 'Authentication required' using errcode = '42501';
+  if v_member.role is distinct from 'owner' and v_member.can_ping is not true then
+    raise exception 'Notify permission required' using errcode = '42501';
+  end if;
+  if v_member.role = 'owner' and not public.user_has_active_elite_entitlement(p_actor_user_id) then
+    raise exception 'Elite membership required for the household owner to notify' using errcode = '42501';
   end if;
 
-  -- Serialize concurrent claims per household+actor (namespaced advisory lock).
-  v_lock_key := hashtext(p_household_id::text || ':' || p_actor_user_id::text);
-  perform pg_advisory_xact_lock(911281200, v_lock_key);
+  update public.family_ping_batches b
+  set status = 'failed',
+      summary = jsonb_build_object('error', 'stale_claim_recovered')
+  where b.household_id = p_household_id
+    and b.actor_user_id = p_actor_user_id
+    and b.status = 'claimed'
+    and b.created_at < now() - c_stale;
 
   select * into v_existing
   from public.family_ping_batches b
-  where b.idempotency_key = v_key;
+  where b.household_id = p_household_id
+    and b.actor_user_id = p_actor_user_id
+    and b.idempotency_key = v_key
+  for update;
 
   if found then
     if v_existing.status = 'completed' then
@@ -943,47 +926,40 @@ begin
         'batchId', v_existing.id,
         'inAppSent', v_existing.in_app_sent,
         'emailSent', v_existing.email_sent,
-        'emailFailed', v_existing.email_failed,
-        'summary', coalesce(v_existing.summary, '{}'::jsonb)
+        'emailFailed', v_existing.email_failed
       );
     end if;
-    if v_existing.status in ('claimed', 'preview') then
+    if v_existing.status = 'claimed' then
       return jsonb_build_object('status', 'in_progress', 'batchId', v_existing.id);
     end if;
-    if v_existing.status = 'rate_limited' then
+    if v_existing.status = 'failed' then
+      v_reuse := true;
+    else
       return jsonb_build_object(
         'status', 'rate_limited',
         'batchId', v_existing.id,
-        'error', coalesce(v_existing.summary ->> 'error', 'Rate limited')
+        'error', 'Rate limited'
       );
     end if;
   end if;
 
-  select b.created_at into v_last_at
+  select b.created_at into v_recent
   from public.family_ping_batches b
   where b.household_id = p_household_id
     and b.actor_user_id = p_actor_user_id
-    and b.status = 'completed'
-    and b.created_at >= now() - make_interval(secs => greatest(p_cooldown_seconds, 0))
+    and b.status in ('completed', 'claimed')
+    and b.created_at >= now() - make_interval(secs => c_cooldown_seconds)
+    and (v_existing.id is null or b.id is distinct from v_existing.id)
   order by b.created_at desc
   limit 1;
 
-  if v_last_at is not null then
+  if v_recent is not null then
     v_remaining := greatest(
       0,
-      p_cooldown_seconds - floor(extract(epoch from (now() - v_last_at)))::integer
+      c_cooldown_seconds - floor(extract(epoch from (now() - v_recent)))::integer
     );
-    insert into public.family_ping_batches (
-      household_id, actor_user_id, idempotency_key, status, summary
-    ) values (
-      p_household_id, p_actor_user_id, v_key, 'rate_limited',
-      jsonb_build_object('error', format('Please wait %ss before notifying family again', v_remaining), 'cooldown', v_remaining)
-    )
-    on conflict (idempotency_key) do nothing
-    returning id into v_id;
     return jsonb_build_object(
       'status', 'rate_limited',
-      'batchId', v_id,
       'cooldown', v_remaining,
       'error', format('Please wait %ss before notifying family again', v_remaining)
     );
@@ -993,23 +969,33 @@ begin
   from public.family_ping_batches b
   where b.household_id = p_household_id
     and b.actor_user_id = p_actor_user_id
-    and b.status = 'completed'
-    and b.created_at >= now() - interval '1 hour';
+    and b.status in ('completed', 'claimed', 'failed')
+    and b.created_at >= now() - interval '1 hour'
+    and (not v_reuse or b.id is distinct from v_existing.id);
 
-  if v_hour_count >= p_max_per_hour then
-    insert into public.family_ping_batches (
-      household_id, actor_user_id, idempotency_key, status, summary
-    ) values (
-      p_household_id, p_actor_user_id, v_key, 'rate_limited',
-      jsonb_build_object('error', 'Hourly family notify limit reached')
-    )
-    on conflict (idempotency_key) do nothing
-    returning id into v_id;
+  if v_hour_count >= c_max_per_hour then
     return jsonb_build_object(
       'status', 'rate_limited',
-      'batchId', v_id,
       'error', 'Hourly family notify limit reached'
     );
+  end if;
+
+  if v_reuse then
+    update public.family_ping_batches
+    set
+      status = 'claimed',
+      summary = '{}'::jsonb,
+      created_at = now(),
+      in_app_sent = 0,
+      email_sent = 0,
+      email_failed = 0,
+      reminder_count = 0,
+      recipient_count = 0
+    where id = v_existing.id
+      and household_id = p_household_id
+      and actor_user_id = p_actor_user_id
+    returning id into v_id;
+    return jsonb_build_object('status', 'claimed', 'batchId', v_id);
   end if;
 
   insert into public.family_ping_batches (
@@ -1017,31 +1003,18 @@ begin
   ) values (
     p_household_id, p_actor_user_id, v_key, 'claimed', '{}'::jsonb
   )
-  on conflict (idempotency_key) do nothing
   returning id into v_id;
-
-  if v_id is null then
-    select * into v_existing from public.family_ping_batches where idempotency_key = v_key;
-    return jsonb_build_object('status', 'in_progress', 'batchId', v_existing.id);
-  end if;
 
   return jsonb_build_object('status', 'claimed', 'batchId', v_id);
 end;
 $$;
 
-revoke all on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) from public;
-grant execute on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) to authenticated;
-grant execute on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) to service_role;
+revoke all on function public.claim_family_ping_batch(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.claim_family_ping_batch(uuid, uuid, text) to service_role;
 
 comment on table public.family_reminder_shares is
-  'Explicit opt-in share of a scheduled_reminders row to a household. shared_with_family alone does not grant access.';
-comment on table public.family_ping_batches is
-  'Manual Notify Family Members batches with idempotency and delivery summary.';
-comment on function public.create_family_household(text) is
-  'Creates household + owner membership atomically. Enforces active Elite entitlement from user_profiles.';
+  'Explicit opt-in share of a scheduled_reminders row. shared_with_family alone does not grant access.';
+comment on function public.claim_family_ping_batch(uuid, uuid, text) is
+  'Service-role notify claim. Server-side 900s cooldown and 6/hour cap. Idempotency is scoped to household and actor. Authenticated EXECUTE is revoked.';
 comment on function public.accept_family_household_invitation(text) is
-  'Atomically accepts a pending invite by token hash with FOR UPDATE; single-use consumption.';
-comment on function public.claim_family_ping_batch(uuid, uuid, text, integer, integer) is
-  'Atomically claims a notify batch with advisory lock, cooldown, hourly cap, and idempotency.';
-
-notify pgrst, 'reload schema';
+  'Accepts one pending invite for the verified invited email. Expired invites are marked without raising, so the status change can commit. Active member permissions are preserved.';

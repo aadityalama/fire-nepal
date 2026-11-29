@@ -83,11 +83,11 @@ async function resetDb(client) {
 
   // seed users
   await client.query(
-    `insert into auth.users (id, email) values
-      ($1, 'owner-elite@example.com'),
-      ($2, 'member@example.com'),
-      ($3, 'stranger@example.com'),
-      ($4, 'free-user@example.com')`,
+    `insert into auth.users (id, email, email_confirmed_at) values
+      ($1, 'owner-elite@example.com', now()),
+      ($2, 'member@example.com', now()),
+      ($3, 'stranger@example.com', now()),
+      ($4, 'free-user@example.com', now())`,
     [A, B, C, D],
   );
   await client.query(
@@ -224,7 +224,8 @@ test("Invitation accept validates email/token; replay blocked; stranger blocked"
     const { rows } = await client.query(`select public.accept_family_household_invitation($1) as hid`, [
       tokenHash,
     ]);
-    assert.equal(rows[0].hid, hid);
+    assert.equal(rows[0].hid.ok, true);
+    assert.equal(rows[0].hid.householdId, hid);
     await client.query("commit");
 
     // Replay blocked
@@ -509,12 +510,12 @@ test("claim_family_ping_batch enforces idempotency and cooldown atomically", asy
   await client.query("begin");
   await asUser(client, A, "service_role");
   const first = await client.query(
-    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    `select public.claim_family_ping_batch($1, $2, $3) as claim`,
     [hid, A, key],
   );
   assert.equal(first.rows[0].claim.status, "claimed");
   const second = await client.query(
-    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    `select public.claim_family_ping_batch($1, $2, $3) as claim`,
     [hid, A, key],
   );
   assert.equal(second.rows[0].claim.status, "in_progress");
@@ -523,12 +524,12 @@ test("claim_family_ping_batch enforces idempotency and cooldown atomically", asy
     [key],
   );
   const third = await client.query(
-    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    `select public.claim_family_ping_batch($1, $2, $3) as claim`,
     [hid, A, key],
   );
   assert.equal(third.rows[0].claim.status, "duplicate");
   const limited = await client.query(
-    `select public.claim_family_ping_batch($1, $2, $3, 900, 6) as claim`,
+    `select public.claim_family_ping_batch($1, $2, $3) as claim`,
     [hid, A, `${key}-next`],
   );
   assert.equal(limited.rows[0].claim.status, "rate_limited");

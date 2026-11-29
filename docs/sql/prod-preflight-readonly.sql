@@ -1,228 +1,226 @@
--- FIRE Nepal production / restore PREFLIGHT — READ ONLY
--- Project: mnxxcewvgnohsavojdzu (or local firenepal_restore)
--- Never modifies objects or data. Never apply scripts/family-local-base-schema.sql.
---
--- Result classes:
---   PASS    — required condition satisfied
---   WARNING — non-blocking; review before apply
---   BLOCKER — must fix / apply prerequisite before migrations
+-- FIRE Nepal staged PREFLIGHT. Read-only: no temp tables, no DDL, no DML.
+-- Run inside `begin read only;` or any read-only session.
+-- psql variables:
+--   fire_nepal_stage       before_00 | after_00 | before_02
+--   fire_nepal_expected_db database name that must match current_database()
+-- A genuine BLOCKER raises PREFLIGHT_BLOCKER and makes psql exit non-zero.
+-- Missing membership_suspended_at / membership_archived_at are expected only
+-- at stage before_00. They are blockers after Migration 00.
 
-create temporary table if not exists _preflight_results (
-  check_id text primary key,
-  severity text not null check (severity in ('PASS','WARNING','BLOCKER')),
-  detail text not null
-) on commit drop;
+-- Placeholders are replaced by scripts/firenepal-restore-apply-and-test.sh.
+-- psql does not interpolate variables inside dollar-quoted DO blocks.
+--   __FIRE_NEPAL_STAGE__     before_00 | after_00 | before_02
+--   __FIRE_NEPAL_DB__        firenepal_restore or firenepal_sec_*
 
-truncate _preflight_results;
-
--- 1) Session sanity
-insert into _preflight_results
-select 'session', 'PASS',
-  format('db=%s user=%s pg=%s', current_database(), current_user, current_setting('server_version'));
-
--- 2) Roles
-insert into _preflight_results
-select 'roles',
-  case when count(*) filter (where rolname in ('authenticated','service_role','anon')) = 3
-       then 'PASS' else 'BLOCKER' end,
-  format('found roles: %s', string_agg(rolname, ', ' order by rolname))
-from pg_roles
-where rolname in ('anon','authenticated','service_role','authenticator','postgres','supabase_admin');
-
--- 3) Dependency tables
-insert into _preflight_results
-select 'table_user_profiles',
-  case when to_regclass('public.user_profiles') is null then 'BLOCKER' else 'PASS' end,
-  coalesce(to_regclass('public.user_profiles')::text, 'MISSING public.user_profiles');
-
-insert into _preflight_results
-select 'table_profiles',
-  case when to_regclass('public.profiles') is null then 'BLOCKER' else 'PASS' end,
-  coalesce(to_regclass('public.profiles')::text, 'MISSING public.profiles');
-
-insert into _preflight_results
-select 'table_scheduled_reminders',
-  case when to_regclass('public.scheduled_reminders') is null then 'BLOCKER' else 'PASS' end,
-  coalesce(to_regclass('public.scheduled_reminders')::text, 'MISSING public.scheduled_reminders');
-
--- 4) Required user_profiles columns (explicit missing-column report)
-insert into _preflight_results
-select 'up_col_' || c.col,
-  case when exists (
-    select 1 from information_schema.columns x
-    where x.table_schema = 'public' and x.table_name = 'user_profiles' and x.column_name = c.col
-  ) then 'PASS' else 'BLOCKER' end,
-  case when exists (
-    select 1 from information_schema.columns x
-    where x.table_schema = 'public' and x.table_name = 'user_profiles' and x.column_name = c.col
-  ) then 'user_profiles.' || c.col || ' present'
-       else 'MISSING required column user_profiles.' || c.col
-            || case when c.col in ('membership_suspended_at','membership_archived_at')
-                    then ' — apply 20261128105000_user_profiles_membership_access_flags_ensure.sql first'
-                    else '' end
-  end
-from (values
-  ('id'),
-  ('membership_plan'),
-  ('membership_start'),
-  ('membership_expiry'),
-  ('membership_suspended_at'),
-  ('membership_archived_at')
-) as c(col);
-
--- 5) Required profiles columns
-insert into _preflight_results
-select 'pr_col_' || c.col,
-  case when exists (
-    select 1 from information_schema.columns x
-    where x.table_schema = 'public' and x.table_name = 'profiles' and x.column_name = c.col
-  ) then 'PASS' else 'BLOCKER' end,
-  case when exists (
-    select 1 from information_schema.columns x
-    where x.table_schema = 'public' and x.table_name = 'profiles' and x.column_name = c.col
-  ) then 'profiles.' || c.col || ' present'
-       else 'MISSING required column profiles.' || c.col end
-from (values
-  ('id'),
-  ('plan_type'),
-  ('membership_activated_at'),
-  ('expires_at'),
-  ('suspended_at'),
-  ('archived_at')
-) as c(col);
-
--- 6) scheduled_reminders columns used by family share / board
-insert into _preflight_results
-select 'sr_col_' || c.col,
-  case when exists (
-    select 1 from information_schema.columns x
-    where x.table_schema = 'public' and x.table_name = 'scheduled_reminders' and x.column_name = c.col
-  ) then 'PASS' else 'BLOCKER' end,
-  case when exists (
-    select 1 from information_schema.columns x
-    where x.table_schema = 'public' and x.table_name = 'scheduled_reminders' and x.column_name = c.col
-  ) then 'scheduled_reminders.' || c.col || ' present'
-       else 'MISSING required column scheduled_reminders.' || c.col end
-from (values
-  ('id'),
-  ('user_id'),
-  ('title'),
-  ('due_date'),
-  ('shared_with_family'),
-  ('is_completed'),
-  ('is_archived')
-) as c(col);
-
--- 7) auth helpers
-insert into _preflight_results
-select 'auth_uid',
-  case when to_regprocedure('auth.uid()') is null then 'BLOCKER' else 'PASS' end,
-  coalesce(to_regprocedure('auth.uid()')::text, 'MISSING auth.uid()');
-
-insert into _preflight_results
-select 'auth_role',
-  case when to_regprocedure('auth.role()') is null then 'BLOCKER' else 'PASS' end,
-  coalesce(to_regprocedure('auth.role()')::text, 'MISSING auth.role()');
-
--- 8) Existing sync trigger
-insert into _preflight_results
-select 'sync_trigger',
-  case when exists (
-    select 1 from pg_trigger t
-    join pg_class c on c.oid = t.tgrelid
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'profiles'
-      and t.tgname = 'profiles_sync_user_profiles_membership'
-      and not t.tgisinternal
-  ) then 'PASS' else 'WARNING' end,
-  case when exists (
-    select 1 from pg_trigger t
-    join pg_class c on c.oid = t.tgrelid
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'profiles'
-      and t.tgname = 'profiles_sync_user_profiles_membership'
-      and not t.tgisinternal
-  ) then 'profiles_sync_user_profiles_membership present'
-       else 'profiles_sync_user_profiles_membership missing — 110000 will only rewrite if function exists' end;
-
--- 9) Family objects should be absent before first apply
-insert into _preflight_results
-select 'family_tables_absent',
-  case when count(*) = 0 then 'PASS' else 'WARNING' end,
-  case when count(*) = 0 then 'no family_% tables (first apply)'
-       else format('%s family_% tables already exist — re-apply must be idempotent', count(*)) end
-from information_schema.tables
-where table_schema = 'public' and table_name like 'family_%';
-
-insert into _preflight_results
-select 'family_rpcs_absent',
-  case when count(*) = 0 then 'PASS' else 'WARNING' end,
-  case when count(*) = 0 then 'family RPCs absent (first apply)'
-       else format('family RPCs present: %s', string_agg(proname, ', ' order by proname)) end
-from pg_proc p
-join pg_namespace n on n.oid = p.pronamespace
-where n.nspname = 'public'
-  and p.proname in (
-    'create_family_household',
-    'accept_family_household_invitation',
-    'claim_family_ping_batch',
-    'user_has_active_elite_entitlement'
-  );
-
--- 10) Migration history table (CONDITIONAL — never error if absent)
-do $hist$
+do $preflight$
 declare
-  v_exists boolean;
+  v_stage text := '__FIRE_NEPAL_STAGE__';
+  v_expected_db text := '__FIRE_NEPAL_DB__';
+  v_blockers integer := 0;
+  v_warnings integer := 0;
+  v_passes integer := 0;
+  v_sev text;
   v_detail text;
+  v_type text;
+  v_found integer;
+  v_enabled "char";
+  r record;
 begin
-  select to_regclass('supabase_migrations.schema_migrations') is not null into v_exists;
-  if not v_exists then
-    insert into _preflight_results values (
-      'migration_history',
-      'WARNING',
-      'supabase_migrations.schema_migrations absent — SQL Editor apply will not auto-record history'
-    );
-    return;
+  if v_stage not in ('before_00', 'after_00', 'before_02') then
+    raise exception 'PREFLIGHT_BLOCKER unknown stage %', v_stage;
   end if;
-  select coalesce(
-    (select string_agg(version || ':' || coalesce(name, ''), ', ' order by version)
-     from supabase_migrations.schema_migrations
-     where version like '20261128%'
-        or name ilike '%family%'
-        or name ilike '%membership%access%'
-        or name ilike '%membership_write%'),
-    'no 20261128 / family / membership-access rows'
-  ) into v_detail;
-  insert into _preflight_results values ('migration_history', 'PASS', v_detail);
-exception when others then
-  insert into _preflight_results values (
-    'migration_history',
-    'WARNING',
-    'migration history check skipped: ' || sqlerrm
-  );
+
+  if current_database() = 'postgres' or current_database() is distinct from v_expected_db then
+    v_sev := 'BLOCKER';
+    v_detail := format('database is %s; expected %s; postgres is refused', current_database(), v_expected_db);
+  else
+    v_sev := 'PASS';
+    v_detail := format('database=%s user=%s version=%s', current_database(), current_user, current_setting('server_version'));
+  end if;
+  if v_sev = 'BLOCKER' then v_blockers := v_blockers + 1; else v_passes := v_passes + 1; end if;
+  raise notice 'PREFLIGHT % | % | %', 'database_identity', v_sev, v_detail;
+
+  select count(*) into v_found
+  from pg_roles
+  where rolname in ('anon', 'authenticated', 'service_role');
+  if v_found = 3 then
+    v_sev := 'PASS';
+    v_detail := 'anon, authenticated, service_role present';
+    v_passes := v_passes + 1;
+  else
+    v_sev := 'BLOCKER';
+    v_detail := 'missing anon, authenticated, or service_role';
+    v_blockers := v_blockers + 1;
+  end if;
+  raise notice 'PREFLIGHT % | % | %', 'roles', v_sev, v_detail;
+
+  foreach v_detail in array ARRAY['public.user_profiles', 'public.profiles', 'public.scheduled_reminders']
+  loop
+    if to_regclass(v_detail) is null then
+      v_sev := 'BLOCKER';
+      v_blockers := v_blockers + 1;
+    else
+      v_sev := 'PASS';
+      v_passes := v_passes + 1;
+    end if;
+    raise notice 'PREFLIGHT % | % | %', 'table_' || v_detail, v_sev, v_detail;
+  end loop;
+
+  for r in
+    select *
+    from (values
+      ('user_profiles', 'id', 'uuid', false),
+      ('user_profiles', 'membership_plan', 'text', false),
+      ('user_profiles', 'membership_start', 'timestamp with time zone', false),
+      ('user_profiles', 'membership_expiry', 'timestamp with time zone', false),
+      ('user_profiles', 'membership_suspended_at', 'timestamp with time zone', true),
+      ('user_profiles', 'membership_archived_at', 'timestamp with time zone', true),
+      ('profiles', 'id', 'uuid', false),
+      ('profiles', 'plan_type', 'text', false),
+      ('profiles', 'membership_activated_at', 'timestamp with time zone', false),
+      ('profiles', 'expires_at', 'timestamp with time zone', false),
+      ('profiles', 'suspended_at', 'timestamp with time zone', false),
+      ('profiles', 'archived_at', 'timestamp with time zone', false),
+      ('scheduled_reminders', 'id', 'uuid', false),
+      ('scheduled_reminders', 'user_id', 'uuid', false),
+      ('scheduled_reminders', 'title', 'text', false),
+      ('scheduled_reminders', 'due_date', 'date', false),
+      ('scheduled_reminders', 'shared_with_family', 'boolean', false),
+      ('scheduled_reminders', 'is_completed', 'boolean', false),
+      ('scheduled_reminders', 'is_archived', 'boolean', false)
+    ) as c(tbl, col, typ, access_flag)
+  loop
+    select data_type into v_type
+    from information_schema.columns
+    where table_schema = 'public' and table_name = r.tbl and column_name = r.col;
+
+    if v_type is null and r.access_flag and v_stage = 'before_00' then
+      v_sev := 'WARNING';
+      v_detail := format('EXPECTED_MISSING %s.%s — Migration 00 adds it', r.tbl, r.col);
+      v_warnings := v_warnings + 1;
+    elsif v_type is null then
+      v_sev := 'BLOCKER';
+      v_detail := format('MISSING %s.%s', r.tbl, r.col);
+      v_blockers := v_blockers + 1;
+    elsif v_type is distinct from r.typ then
+      v_sev := 'BLOCKER';
+      v_detail := format('%s.%s type %s expected %s', r.tbl, r.col, v_type, r.typ);
+      v_blockers := v_blockers + 1;
+    else
+      v_sev := 'PASS';
+      v_detail := format('%s.%s %s', r.tbl, r.col, v_type);
+      v_passes := v_passes + 1;
+    end if;
+    raise notice 'PREFLIGHT % | % | %', r.tbl || '.' || r.col, v_sev, v_detail;
+  end loop;
+
+  if to_regprocedure('auth.uid()') is null or to_regprocedure('auth.role()') is null then
+    v_sev := 'BLOCKER';
+    v_blockers := v_blockers + 1;
+    v_detail := 'auth.uid or auth.role missing';
+  else
+    v_sev := 'PASS';
+    v_passes := v_passes + 1;
+    v_detail := 'auth.uid and auth.role present';
+  end if;
+  raise notice 'PREFLIGHT % | % | %', 'auth_helpers', v_sev, v_detail;
+
+  select t.tgenabled into v_enabled
+  from pg_trigger t
+  join pg_class c on c.oid = t.tgrelid
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' and c.relname = 'profiles'
+    and t.tgname = 'profiles_sync_user_profiles_membership' and not t.tgisinternal;
+  if v_enabled is null then
+    v_sev := 'WARNING';
+    v_warnings := v_warnings + 1;
+    v_detail := 'profiles_sync_user_profiles_membership missing';
+  elsif v_enabled = 'D' then
+    v_sev := 'BLOCKER';
+    v_blockers := v_blockers + 1;
+    v_detail := 'profiles sync trigger is disabled';
+  else
+    v_sev := 'PASS';
+    v_passes := v_passes + 1;
+    v_detail := 'profiles sync trigger enabled';
+  end if;
+  raise notice 'PREFLIGHT % | % | %', 'sync_trigger', v_sev, v_detail;
+
+  if v_stage = 'before_02' then
+    select t.tgenabled into v_enabled
+    from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname = 'user_profiles'
+      and t.tgname = 'user_profiles_protect_membership_columns' and not t.tgisinternal;
+    if v_enabled is null or v_enabled = 'D' then
+      v_sev := 'BLOCKER';
+      v_blockers := v_blockers + 1;
+      v_detail := 'user_profiles membership protect trigger missing or disabled';
+    else
+      v_sev := 'PASS';
+      v_passes := v_passes + 1;
+      v_detail := 'membership protect trigger enabled';
+    end if;
+    raise notice 'PREFLIGHT % | % | %', 'protect_trigger', v_sev, v_detail;
+
+    if to_regprocedure('fire_nepal_private.statement_is_trusted(boolean)') is null then
+      v_sev := 'BLOCKER';
+      v_blockers := v_blockers + 1;
+      v_detail := 'statement_is_trusted(boolean) missing';
+    else
+      v_sev := 'PASS';
+      v_passes := v_passes + 1;
+      v_detail := 'statement_is_trusted(boolean) present';
+    end if;
+    raise notice 'PREFLIGHT % | % | %', 'trusted_helper', v_sev, v_detail;
+
+    if to_regprocedure('public.sync_user_profiles_membership_from_profiles()') is not null then
+      v_sev := 'BLOCKER';
+      v_blockers := v_blockers + 1;
+      v_detail := 'public sync function is still exposed';
+    else
+      v_sev := 'PASS';
+      v_passes := v_passes + 1;
+      v_detail := 'public sync function is not present';
+    end if;
+    raise notice 'PREFLIGHT % | % | %', 'sync_not_public_rpc', v_sev, v_detail;
+  end if;
+
+  select count(*) into v_found
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'family_%';
+  if v_stage = 'before_02' and v_found > 0 then
+    v_sev := 'WARNING';
+    v_warnings := v_warnings + 1;
+    v_detail := format('%s family tables already exist; Migration 02 must stay idempotent', v_found);
+  elsif v_found = 0 then
+    v_sev := 'PASS';
+    v_passes := v_passes + 1;
+    v_detail := 'no family tables yet';
+  else
+    v_sev := 'WARNING';
+    v_warnings := v_warnings + 1;
+    v_detail := format('%s family tables already exist', v_found);
+  end if;
+  raise notice 'PREFLIGHT % | % | %', 'family_tables', v_sev, v_detail;
+
+  if to_regclass('supabase_migrations.schema_migrations') is null then
+    v_sev := 'WARNING';
+    v_warnings := v_warnings + 1;
+    v_detail := 'supabase_migrations.schema_migrations absent';
+  else
+    v_sev := 'PASS';
+    v_passes := v_passes + 1;
+    v_detail := 'migration history table present';
+  end if;
+  raise notice 'PREFLIGHT % | % | %', 'migration_history', v_sev, v_detail;
+
+  raise notice 'PREFLIGHT summary | % | blockers=% warnings=% passes=%', v_stage, v_blockers, v_warnings, v_passes;
+  if v_blockers > 0 then
+    raise exception 'PREFLIGHT_BLOCKER stage=% blockers=%', v_stage, v_blockers;
+  end if;
+  raise notice 'PREFLIGHT_OK stage=%', v_stage;
 end;
-$hist$;
-
--- 11) Backup reminder
-insert into _preflight_results values (
-  'backup_reminder',
-  'WARNING',
-  'Confirm Database Backups / PITR in Supabase Dashboard (or local restore snapshot) before apply'
-);
-
--- Report
-select check_id, severity, detail
-from _preflight_results
-order by
-  case severity when 'BLOCKER' then 0 when 'WARNING' then 1 else 2 end,
-  check_id;
-
-select
-  count(*) filter (where severity = 'BLOCKER') as blockers,
-  count(*) filter (where severity = 'WARNING') as warnings,
-  count(*) filter (where severity = 'PASS') as passes,
-  case when count(*) filter (where severity = 'BLOCKER') = 0
-       then 'READY_FOR_ORDERED_MIGRATE'
-       else 'NOT_READY — resolve BLOCKERs first'
-  end as overall
-from _preflight_results;
+$preflight$;

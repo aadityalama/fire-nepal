@@ -1,26 +1,106 @@
--- FIRE Nepal: prevent authenticated clients from self-granting membership.
--- Coordinates with user_profiles SOT + profiles sync triggers (never demote).
+-- FIRE Nepal: prevent untrusted sessions from writing membership lifecycle fields.
 -- Requires 20261128105000_user_profiles_membership_access_flags_ensure.sql first.
---
--- Bypass model (intentional — NOT client GUC):
---   Ordinary JWT roles `authenticated` / `anon` can NEVER write entitlement columns.
---   `service_role` / migration / null JWT (postgres) may write (MembershipService + sync).
---   Do NOT honor fire_nepal.membership_write from clients; that GUC is not a security gate.
---
 -- Timestamp 20261128110000 runs before 20261128120000_family_household_reminders.sql.
+--
+-- Trust model (fail closed):
+--   * End-user JWTs anon / authenticated can never change lifecycle fields.
+--   * A null JWT is trusted only for database roles postgres, supabase_admin,
+--     supabase_auth_admin, or service_role. Unexpected roles and unexpected JWT
+--     role strings are denied.
+--   * service_role is trusted only when the JWT role is service_role or absent.
+--   * Custom GUCs are not authorization. fire_nepal.membership_write is ignored.
+--   * SECURITY DEFINER helpers live in fire_nepal_private (not a PostgREST schema).
+--     Trigger execution still needs EXECUTE for the invoking role.
+--
+-- Canonical membership remains public.user_profiles. profiles is a legacy mirror.
+-- Untrusted profile edits do not write user_profiles. Trusted profile writes,
+-- including explicit downgrades, renewals, suspension, and archive changes, do.
 
--- ---------------------------------------------------------------------------
--- user_profiles: block membership column writes from ordinary sessions
--- ---------------------------------------------------------------------------
-create or replace function public.user_profiles_protect_membership_columns()
+do $guard$
+begin
+  if to_regclass('public.user_profiles') is null then
+    raise exception 'public.user_profiles is missing';
+  end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'user_profiles'
+      and column_name = 'membership_suspended_at'
+  ) or not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'user_profiles'
+      and column_name = 'membership_archived_at'
+  ) then
+    raise exception 'Apply 20261128105000 before membership write protection';
+  end if;
+end;
+$guard$;
+
+create schema if not exists fire_nepal_private;
+revoke all on schema fire_nepal_private from public;
+grant usage on schema fire_nepal_private to authenticated, service_role;
+
+-- p_allow_owner_definer is false for membership writes.
+-- Authenticated JWTs stay untrusted even inside a security-definer caller.
+create or replace function fire_nepal_private.statement_is_trusted(p_allow_owner_definer boolean)
+returns boolean
+language plpgsql
+stable
+security invoker
+set search_path = pg_catalog
+as $$
+declare
+  v_jwt text := nullif(btrim(coalesce(auth.role(), '')), '');
+  v_db name := current_user;
+begin
+  if v_db in ('anon', 'authenticated', 'authenticator') then
+    return false;
+  end if;
+  if v_jwt in ('anon', 'authenticated') then
+    -- Member RPCs are security definer and run as their owner. End users cannot
+    -- assume that owner role. Membership writes do not use this exception.
+    if p_allow_owner_definer and (
+      v_db in ('postgres', 'supabase_admin', 'supabase_auth_admin')
+      or v_db = (
+        select r.rolname
+        from pg_catalog.pg_proc p
+        join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+        join pg_catalog.pg_roles r on r.oid = p.proowner
+        where n.nspname = 'public'
+          and p.proname = 'create_family_household'
+          and pg_catalog.pg_get_function_identity_arguments(p.oid) = 'text'
+        limit 1
+      )
+    ) then
+      return true;
+    end if;
+    return false;
+  end if;
+  if v_jwt is not null and v_jwt is distinct from 'service_role' then
+    return false;
+  end if;
+  if v_db in ('service_role', 'postgres', 'supabase_admin', 'supabase_auth_admin')
+     and (v_jwt is null or v_jwt = 'service_role') then
+    return true;
+  end if;
+  return false;
+end;
+$$;
+
+revoke all on function fire_nepal_private.statement_is_trusted(boolean) from public;
+revoke all on function fire_nepal_private.statement_is_trusted(boolean) from anon;
+grant execute on function fire_nepal_private.statement_is_trusted(boolean) to authenticated, service_role;
+
+create or replace function fire_nepal_private.user_profiles_protect_membership_columns()
 returns trigger
 language plpgsql
-security definer
-set search_path = public
+security invoker
+set search_path = pg_catalog, public
 as $$
 begin
-  -- JWT role gate only. Never read a session GUC for bypass (clients can set_config).
-  if auth.role() is distinct from 'authenticated' and auth.role() is distinct from 'anon' then
+  if tg_name is null then
+    raise exception 'direct calls are not allowed' using errcode = '42501';
+  end if;
+  if fire_nepal_private.statement_is_trusted(false) then
     return new;
   end if;
 
@@ -43,22 +123,20 @@ begin
         using errcode = '42501';
     end if;
   end if;
-
   return new;
 end;
 $$;
 
+revoke all on function fire_nepal_private.user_profiles_protect_membership_columns() from public, anon;
+grant execute on function fire_nepal_private.user_profiles_protect_membership_columns() to authenticated, service_role;
+
 drop trigger if exists user_profiles_protect_membership_columns on public.user_profiles;
+drop function if exists public.user_profiles_protect_membership_columns();
 create trigger user_profiles_protect_membership_columns
   before insert or update on public.user_profiles
   for each row
-  execute function public.user_profiles_protect_membership_columns();
+  execute function fire_nepal_private.user_profiles_protect_membership_columns();
 
-revoke all on function public.user_profiles_protect_membership_columns() from public;
-
--- ---------------------------------------------------------------------------
--- profiles: block plan_type (and billing columns when present) from self-updates
--- ---------------------------------------------------------------------------
 do $profiles_protect$
 begin
   if to_regclass('public.profiles') is null then
@@ -67,152 +145,129 @@ begin
   end if;
 
   execute $fn$
-    create or replace function public.profiles_protect_plan_columns()
+    create or replace function fire_nepal_private.profiles_protect_plan_columns()
     returns trigger
     language plpgsql
-    security definer
-    set search_path = public
+    security invoker
+    set search_path = pg_catalog, public
     as $body$
-    declare
-      v_new jsonb;
-      v_old jsonb;
     begin
-      if auth.role() is distinct from 'authenticated' and auth.role() is distinct from 'anon' then
+      if tg_name is null then
+        raise exception 'direct calls are not allowed' using errcode = '42501';
+      end if;
+      if fire_nepal_private.statement_is_trusted(false) then
         return new;
       end if;
 
-      v_new := to_jsonb(new);
       if tg_op = 'INSERT' then
         new.plan_type := 'free';
+        new.membership_activated_at := null;
+        new.expires_at := null;
+        new.suspended_at := null;
+        new.archived_at := null;
         return new;
       end if;
 
-      v_old := to_jsonb(old);
-      if new.plan_type is distinct from old.plan_type then
-        raise exception 'profiles.plan_type is not user-writable' using errcode = '42501';
-      end if;
-      if (v_old ? 'membership_activated_at')
-        and (v_new ->> 'membership_activated_at') is distinct from (v_old ->> 'membership_activated_at') then
-        raise exception 'profiles.membership_activated_at is not user-writable' using errcode = '42501';
-      end if;
-      if (v_old ? 'expires_at')
-        and (v_new ->> 'expires_at') is distinct from (v_old ->> 'expires_at') then
-        raise exception 'profiles.expires_at is not user-writable' using errcode = '42501';
-      end if;
-      if (v_old ? 'suspended_at')
-        and (v_new ->> 'suspended_at') is distinct from (v_old ->> 'suspended_at') then
-        raise exception 'profiles.suspended_at is not user-writable' using errcode = '42501';
-      end if;
-      if (v_old ? 'archived_at')
-        and (v_new ->> 'archived_at') is distinct from (v_old ->> 'archived_at') then
-        raise exception 'profiles.archived_at is not user-writable' using errcode = '42501';
+      if tg_op = 'UPDATE' then
+        if new.plan_type is distinct from old.plan_type
+          or new.membership_activated_at is distinct from old.membership_activated_at
+          or new.expires_at is distinct from old.expires_at
+          or new.suspended_at is distinct from old.suspended_at
+          or new.archived_at is distinct from old.archived_at then
+          raise exception 'profiles membership lifecycle fields are not user-writable'
+            using errcode = '42501';
+        end if;
       end if;
       return new;
     end;
     $body$;
   $fn$;
 
+  execute 'revoke all on function fire_nepal_private.profiles_protect_plan_columns() from public, anon';
+  execute 'grant execute on function fire_nepal_private.profiles_protect_plan_columns() to authenticated, service_role';
   execute 'drop trigger if exists profiles_protect_plan_columns on public.profiles';
+  execute 'drop function if exists public.profiles_protect_plan_columns()';
   execute $tr$
     create trigger profiles_protect_plan_columns
       before insert or update on public.profiles
       for each row
-      execute function public.profiles_protect_plan_columns()
+      execute function fire_nepal_private.profiles_protect_plan_columns()
   $tr$;
-  execute 'revoke all on function public.profiles_protect_plan_columns() from public';
 end;
 $profiles_protect$;
 
--- ---------------------------------------------------------------------------
--- Existing sync trigger: preserve never-demote; no client-usable GUC bypass.
--- SECURITY DEFINER + search_path=public. Writes succeed when JWT role is
--- service_role / null (admin MembershipService). Authenticated JWT cannot
--- change profiles entitlement columns (profiles_protect), so sync cannot
--- escalate plan via ordinary clients.
--- ---------------------------------------------------------------------------
+-- Retarget the legacy sync trigger. Untrusted callers no longer touch canonical
+-- membership. Trusted callers may upgrade, downgrade, renew, suspend, and restore.
 do $sync$
 begin
-  if to_regprocedure('public.sync_user_profiles_membership_from_profiles()') is null
-     and to_regclass('public.profiles') is null then
+  if to_regclass('public.profiles') is null then
     return;
   end if;
 
-  if exists (
-    select 1 from pg_proc p
-    join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname = 'sync_user_profiles_membership_from_profiles'
-  ) then
-    execute $fn$
-      create or replace function public.sync_user_profiles_membership_from_profiles()
-      returns trigger
-      language plpgsql
-      security definer
-      set search_path = public
-      as $body$
-      begin
-        -- Never invent Free from empty/null plan_type. Explicit Free on profiles is
-        -- ignored for plan — demotions must go through MembershipService.writeMembership.
-        if new.plan_type is null or btrim(new.plan_type) = '' or new.plan_type = 'free' then
-          update public.user_profiles
-          set
-            membership_suspended_at = new.suspended_at,
-            membership_archived_at = new.archived_at,
-            updated_at = now()
-          where id = new.id;
-          return new;
-        end if;
+  execute $fn$
+    create or replace function fire_nepal_private.sync_user_profiles_membership_from_profiles()
+    returns trigger
+    language plpgsql
+    security invoker
+    set search_path = pg_catalog, public
+    as $body$
+    begin
+      if tg_name is null then
+        raise exception 'direct calls are not allowed' using errcode = '42501';
+      end if;
+      -- Ordinary profile edits must not change entitlements or fail the update.
+      if not fire_nepal_private.statement_is_trusted(false) then
+        return new;
+      end if;
 
-        if new.plan_type not in ('premium', 'elite') then
-          return new;
-        end if;
-
+      -- Blank plan_type is not an authorized downgrade. Do not invent Free.
+      if new.plan_type is null or btrim(new.plan_type) = '' then
         update public.user_profiles
         set
-          membership_plan = new.plan_type,
-          membership_start = coalesce(membership_start, new.membership_activated_at),
-          membership_expiry = coalesce(new.expires_at, membership_expiry),
           membership_suspended_at = new.suspended_at,
-          membership_archived_at = new.archived_at,
-          updated_at = now()
-        where id = new.id
-          and (
-            membership_plan is null
-            or membership_plan = 'free'
-            or membership_plan = new.plan_type
-            or (membership_plan = 'premium' and new.plan_type = 'elite')
-          );
-
+          membership_archived_at = new.archived_at
+        where id = new.id;
         return new;
-      end;
-      $body$;
-    $fn$;
+      end if;
 
-    -- Trigger functions must NOT be callable as PostgREST RPCs.
-    execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from public';
-    execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from anon';
-    execute 'revoke all on function public.sync_user_profiles_membership_from_profiles() from authenticated';
-  end if;
+      if new.plan_type not in ('free', 'premium', 'elite') then
+        return new;
+      end if;
+
+      -- Explicit free/premium/elite from a trusted writer is authoritative,
+      -- including downgrades. Stale legacy rows cannot take this branch unless
+      -- the writer is trusted.
+      update public.user_profiles
+      set
+        membership_plan = new.plan_type,
+        membership_start = coalesce(new.membership_activated_at, membership_start),
+        membership_expiry = new.expires_at,
+        membership_suspended_at = new.suspended_at,
+        membership_archived_at = new.archived_at
+      where id = new.id;
+      return new;
+    end;
+    $body$;
+  $fn$;
+
+  execute 'revoke all on function fire_nepal_private.sync_user_profiles_membership_from_profiles() from public, anon, authenticated';
+  execute 'grant execute on function fire_nepal_private.sync_user_profiles_membership_from_profiles() to service_role';
+  -- The invoking role of a profiles UPDATE must be able to execute the trigger function.
+  execute 'grant execute on function fire_nepal_private.sync_user_profiles_membership_from_profiles() to authenticated';
+
+  execute 'drop trigger if exists profiles_sync_user_profiles_membership on public.profiles';
+  execute 'drop function if exists public.sync_user_profiles_membership_from_profiles()';
+  execute $tr$
+    create trigger profiles_sync_user_profiles_membership
+    after insert or update of plan_type, membership_activated_at, expires_at, suspended_at, archived_at
+    on public.profiles
+    for each row
+    execute function fire_nepal_private.sync_user_profiles_membership_from_profiles()
+  $tr$;
 end;
 $sync$;
 
--- Defense in depth: never expose protect helpers as RPCs.
-revoke all on function public.user_profiles_protect_membership_columns() from public;
-revoke all on function public.user_profiles_protect_membership_columns() from anon;
-revoke all on function public.user_profiles_protect_membership_columns() from authenticated;
-
-do $revoke_profiles_protect$
-begin
-  if exists (
-    select 1 from pg_proc p
-    join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname = 'profiles_protect_plan_columns'
-  ) then
-    execute 'revoke all on function public.profiles_protect_plan_columns() from public';
-    execute 'revoke all on function public.profiles_protect_plan_columns() from anon';
-    execute 'revoke all on function public.profiles_protect_plan_columns() from authenticated';
-  end if;
-end;
-$revoke_profiles_protect$;
-
-comment on function public.user_profiles_protect_membership_columns() is
-  'Blocks authenticated/anon JWT sessions from changing membership entitlement columns on user_profiles. Bypass is JWT role only (not GUC).';
+comment on function fire_nepal_private.user_profiles_protect_membership_columns() is
+  'Blocks untrusted sessions from changing user_profiles membership lifecycle columns. JWT role strings alone are not sufficient; unexpected roles fail closed. GUCs are ignored.';
+comment on function fire_nepal_private.sync_user_profiles_membership_from_profiles() is
+  'Trusted profile lifecycle writes mirror onto canonical user_profiles, including authorized downgrades. Untrusted profile edits do not change membership.';
