@@ -1,8 +1,10 @@
 import type { CanonicalMembership } from "@/lib/membership/canonical";
 
 /**
- * Proposed product rule: household owners who create households / invite / share /
- * ping need Elite accessPlan. Invited members do not need Elite for shared views.
+ * Approved owner-Elite policy: active Elite can manage the household.
+ * Expiry or downgrade keeps every family row and leaves members read-only.
+ * Suspension or archival blocks family access. Personal reminders stay available.
+ * Renewal restores the stored permissions without recreating the household.
  *
  * Production enablement should be confirmed by product. Override with:
  * FAMILY_REMINDERS_REQUIRE_ELITE=false|true

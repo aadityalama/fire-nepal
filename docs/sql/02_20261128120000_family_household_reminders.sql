@@ -270,6 +270,87 @@ $$;
 revoke all on function public.user_has_active_elite_entitlement(uuid) from public, anon;
 grant execute on function public.user_has_active_elite_entitlement(uuid) to authenticated, service_role;
 
+-- manage: owner has active Elite. readonly: expired or downgraded; rows stay, writes stop.
+-- blocked: owner is suspended or archived; family reads stop. Personal reminders are untouched.
+-- Renewal or unsuspend changes the result without rewriting household rows.
+create or replace function fire_nepal_private.household_owner_access_mode(p_household_id uuid)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_owner uuid;
+  v_plan text;
+  v_expiry timestamptz;
+  v_suspended timestamptz;
+  v_archived timestamptz;
+begin
+  if p_household_id is null then
+    return 'blocked';
+  end if;
+  select h.owner_user_id into v_owner
+  from public.family_households h
+  where h.id = p_household_id;
+  if not found then
+    return 'blocked';
+  end if;
+
+  select
+    lower(coalesce(up.membership_plan, 'free')),
+    up.membership_expiry,
+    up.membership_suspended_at,
+    up.membership_archived_at
+  into v_plan, v_expiry, v_suspended, v_archived
+  from public.user_profiles up
+  where up.id = v_owner;
+
+  if v_archived is not null or v_suspended is not null then
+    return 'blocked';
+  end if;
+  if v_plan = 'elite' and (v_expiry is null or v_expiry >= now()) then
+    return 'manage';
+  end if;
+  return 'readonly';
+end;
+$$;
+
+revoke all on function fire_nepal_private.household_owner_access_mode(uuid) from public, anon;
+grant execute on function fire_nepal_private.household_owner_access_mode(uuid) to authenticated, service_role;
+
+create or replace function public.family_household_access_mode(p_household_id uuid)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if p_household_id is null then
+    return 'blocked';
+  end if;
+  if auth.role() = 'anon' then
+    return 'blocked';
+  end if;
+  if auth.role() = 'authenticated' then
+    if not (
+      public.is_family_household_owner(p_household_id, auth.uid())
+      or public.is_active_family_household_member(p_household_id, auth.uid())
+    ) then
+      return 'blocked';
+    end if;
+  elsif auth.role() is distinct from 'service_role'
+    and not (auth.role() is null and session_user in ('postgres', 'supabase_admin', 'supabase_auth_admin')) then
+    return 'blocked';
+  end if;
+  return fire_nepal_private.household_owner_access_mode(p_household_id);
+end;
+$$;
+
+revoke all on function public.family_household_access_mode(uuid) from public, anon;
+grant execute on function public.family_household_access_mode(uuid) to authenticated, service_role;
+
 create or replace function public.is_active_family_household_member(p_household_id uuid, p_user_id uuid)
 returns boolean
 language plpgsql
@@ -489,6 +570,7 @@ declare
   v_member public.family_household_members%rowtype;
   v_consumed text;
   v_updated integer;
+  v_mode text;
 begin
   if not fire_nepal_private.family_household_enabled() then
     raise exception 'Family Household is temporarily disabled' using errcode = '42501';
@@ -525,6 +607,13 @@ begin
 
   if not found then
     raise exception 'Invitation not found' using errcode = 'P0002';
+  end if;
+  v_mode := fire_nepal_private.household_owner_access_mode(v_invite.household_id);
+  if v_mode = 'blocked' then
+    raise exception 'Family access is blocked while the household owner is suspended or archived' using errcode = '42501';
+  end if;
+  if v_mode is distinct from 'manage' then
+    raise exception 'Family invitations are paused until the owner renews Elite' using errcode = '42501';
   end if;
   if v_invite.status = 'revoked' or v_invite.revoked_at is not null then
     raise exception 'Invitation is revoked' using errcode = '42501';
@@ -736,30 +825,41 @@ drop policy if exists family_households_select on public.family_households;
 create policy family_households_select on public.family_households
   for select to authenticated
   using (
-    owner_user_id = auth.uid()
-    or public.is_active_family_household_member(id, auth.uid())
+    fire_nepal_private.household_owner_access_mode(id) is distinct from 'blocked'
+    and (
+      owner_user_id = auth.uid()
+      or public.is_active_family_household_member(id, auth.uid())
+    )
   );
 
 drop policy if exists family_household_members_select on public.family_household_members;
 create policy family_household_members_select on public.family_household_members
   for select to authenticated
   using (
-    user_id = auth.uid()
-    or public.is_active_family_household_member(household_id, auth.uid())
+    fire_nepal_private.household_owner_access_mode(household_id) is distinct from 'blocked'
+    and (
+      user_id = auth.uid()
+      or public.is_active_family_household_member(household_id, auth.uid())
+    )
   );
 
 drop policy if exists family_household_invitations_select on public.family_household_invitations;
 create policy family_household_invitations_select on public.family_household_invitations
   for select to authenticated
   using (
-    invited_by = auth.uid()
-    or public.is_family_household_owner(household_id, auth.uid())
+    fire_nepal_private.household_owner_access_mode(household_id) is distinct from 'blocked'
+    and (
+      invited_by = auth.uid()
+      or public.is_family_household_owner(household_id, auth.uid())
+    )
   );
 
 drop policy if exists family_reminder_shares_select on public.family_reminder_shares;
 create policy family_reminder_shares_select on public.family_reminder_shares
   for select to authenticated
   using (
+    fire_nepal_private.household_owner_access_mode(household_id) is distinct from 'blocked'
+    and (
     shared_by = auth.uid()
     or (
       revoked_at is null
@@ -772,6 +872,7 @@ create policy family_reminder_shares_select on public.family_reminder_shares
           and m.status = 'active'
           and m.can_view_shared = true
       )
+    )
     )
   );
 
@@ -791,13 +892,17 @@ create policy "Members read explicitly shared reminders"
       where s.reminder_id = scheduled_reminders.id
         and s.revoked_at is null
         and s.shared_by = scheduled_reminders.user_id
+        and fire_nepal_private.household_owner_access_mode(s.household_id) is distinct from 'blocked'
     )
   );
 
 drop policy if exists family_notifications_select on public.family_notifications;
 create policy family_notifications_select on public.family_notifications
   for select to authenticated
-  using (recipient_user_id = auth.uid());
+  using (
+    recipient_user_id = auth.uid()
+    and fire_nepal_private.household_owner_access_mode(household_id) is distinct from 'blocked'
+  );
 
 drop policy if exists family_notifications_update on public.family_notifications;
 
@@ -810,6 +915,7 @@ create policy family_notification_deliveries_select on public.family_notificatio
       from public.family_notifications n
       where n.id = notification_id
         and n.recipient_user_id = auth.uid()
+        and fire_nepal_private.household_owner_access_mode(n.household_id) is distinct from 'blocked'
     )
   );
 
@@ -817,9 +923,53 @@ drop policy if exists family_ping_batches_select on public.family_ping_batches;
 create policy family_ping_batches_select on public.family_ping_batches
   for select to authenticated
   using (
-    actor_user_id = auth.uid()
-    or public.is_family_household_owner(household_id, auth.uid())
+    fire_nepal_private.household_owner_access_mode(household_id) is distinct from 'blocked'
+    and (
+      actor_user_id = auth.uid()
+      or public.is_family_household_owner(household_id, auth.uid())
+    )
   );
+
+create or replace function fire_nepal_private.family_household_require_manage()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_household uuid;
+  v_mode text;
+begin
+  if tg_name is null then
+    raise exception 'direct calls are not allowed' using errcode = '42501';
+  end if;
+  v_household := new.household_id;
+  v_mode := fire_nepal_private.household_owner_access_mode(v_household);
+  if v_mode = 'manage' then
+    return new;
+  end if;
+  if v_mode = 'blocked' then
+    raise exception 'Family access is blocked while the household owner is suspended or archived'
+      using errcode = '42501';
+  end if;
+  raise exception 'Family changes are paused until the owner renews Elite' using errcode = '42501';
+end;
+$$;
+
+revoke all on function fire_nepal_private.family_household_require_manage() from public, anon;
+grant execute on function fire_nepal_private.family_household_require_manage() to authenticated, service_role;
+
+drop trigger if exists family_household_invitations_require_manage on public.family_household_invitations;
+create trigger family_household_invitations_require_manage
+  before insert or update on public.family_household_invitations
+  for each row
+  execute function fire_nepal_private.family_household_require_manage();
+
+drop trigger if exists family_reminder_shares_require_manage on public.family_reminder_shares;
+create trigger family_reminder_shares_require_manage
+  before insert or update on public.family_reminder_shares
+  for each row
+  execute function fire_nepal_private.family_household_require_manage();
 
 drop policy if exists family_households_insert on public.family_households;
 drop policy if exists family_households_update on public.family_households;
@@ -900,8 +1050,11 @@ begin
   if v_member.role is distinct from 'owner' and v_member.can_ping is not true then
     raise exception 'Notify permission required' using errcode = '42501';
   end if;
-  if v_member.role = 'owner' and not public.user_has_active_elite_entitlement(p_actor_user_id) then
-    raise exception 'Elite membership required for the household owner to notify' using errcode = '42501';
+  if fire_nepal_private.household_owner_access_mode(p_household_id) = 'blocked' then
+    raise exception 'Family access is blocked while the household owner is suspended or archived' using errcode = '42501';
+  end if;
+  if fire_nepal_private.household_owner_access_mode(p_household_id) is distinct from 'manage' then
+    raise exception 'Family notifications are paused until the owner renews Elite' using errcode = '42501';
   end if;
 
   update public.family_ping_batches b

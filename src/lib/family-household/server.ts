@@ -109,6 +109,20 @@ function requireServiceRole(): Sb {
   return admin;
 }
 
+export async function assertHouseholdManage(sb: Sb, householdId: string): Promise<void> {
+  const { data, error } = await sb.rpc("family_household_access_mode", { p_household_id: householdId });
+  if (error) throwFamilyHouseholdDbError(error.message);
+  if (data === "blocked") {
+    throw Object.assign(
+      new Error("Family access is blocked while the household owner is suspended or archived"),
+      { status: 403 },
+    );
+  }
+  if (data !== "manage") {
+    throw Object.assign(new Error("Family changes are paused until the owner renews Elite"), { status: 403 });
+  }
+}
+
 export async function assertOwnerElite(sb: Sb, userId: string): Promise<void> {
   const membership = await getMembershipByUserId(sb, userId);
   const gate = ownerMayManageFamilyReminders(membership);
@@ -196,6 +210,7 @@ export async function createInvitation(
   input: { householdId: string; ownerUserId: string; ownerEmail: string; email: string; origin?: string },
 ): Promise<{ invitation: FamilyHouseholdInvitation; acceptUrl: string; emailSent: boolean; emailError?: string }> {
   await assertOwnerElite(sb, input.ownerUserId);
+  await assertHouseholdManage(sb, input.householdId);
   const household = await requireOwnedHousehold(sb, input.householdId, input.ownerUserId);
   const email = normalizeInviteEmail(input.email);
   if (!isValidInviteEmail(email)) throw Object.assign(new Error("Invalid invitation email"), { status: 400 });
@@ -365,6 +380,7 @@ export async function shareReminderWithHousehold(
   },
 ): Promise<FamilyReminderShare> {
   await assertOwnerElite(sb, input.userId);
+  await assertHouseholdManage(sb, input.householdId);
   await requireOwnedHousehold(sb, input.householdId, input.userId);
 
   const { data: reminder, error: rErr } = await sb
@@ -435,6 +451,7 @@ export async function revokeReminderShare(
   sb: Sb,
   input: { userId: string; householdId: string; shareId: string },
 ): Promise<void> {
+  await assertHouseholdManage(sb, input.householdId);
   await requireOwnedHousehold(sb, input.householdId, input.userId);
   const admin = requireServiceRole();
   const { data: share, error } = await admin
@@ -664,6 +681,7 @@ export async function sendFamilyNotify(
   if (!(membership.canPing || membership.role === "owner")) {
     throw Object.assign(new Error("You do not have permission to notify family members"), { status: 403 });
   }
+  await assertHouseholdManage(sb, input.householdId);
   if (membership.role === "owner") await assertOwnerElite(sb, authData.user.id);
 
   const adminEarly = requireServiceRole();
@@ -912,6 +930,7 @@ export async function markSharedReminderPaid(
 ): Promise<{ dueDate: string; completed: boolean }> {
   const membership = await getActiveMembership(sb, input.householdId, input.actorUserId);
   if (!membership) throw Object.assign(new Error("Not a household member"), { status: 403 });
+  await assertHouseholdManage(sb, input.householdId);
 
   const { data: share } = await sb
     .from("family_reminder_shares")

@@ -2499,6 +2499,10 @@ export type Database = {
         Args: { p_user_id: string };
         Returns: boolean;
       };
+      family_household_access_mode: {
+        Args: { p_household_id: string };
+        Returns: string;
+      };
       claim_family_ping_batch: {
         Args: {
           p_household_id: string;

@@ -30,6 +30,13 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
       const msg = formatFamilyHouseholdDbError(error.message);
       return bad(msg, isFamilyHouseholdSchemaMissingError(error.message) ? 503 : 500);
     }
+    const { data: accessMode, error: modeErr } = await sb.rpc("family_household_access_mode", {
+      p_household_id: id,
+    });
+    if (modeErr) {
+      const msg = formatFamilyHouseholdDbError(modeErr.message);
+      return bad(msg, isFamilyHouseholdSchemaMissingError(modeErr.message) ? 503 : 500);
+    }
     const members = await listMembers(sb, id);
     const { data: invites } = await sb
       .from("family_household_invitations")
@@ -47,6 +54,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
         updatedAt: household.updated_at,
       },
       membership,
+      accessMode: accessMode === "manage" || accessMode === "readonly" || accessMode === "blocked" ? accessMode : "blocked",
       members,
       invitations: (invites ?? []).map((i) => ({
         id: i.id,

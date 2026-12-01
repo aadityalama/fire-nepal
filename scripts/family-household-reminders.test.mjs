@@ -5,15 +5,19 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { familyReminderEliteOwnerRequired, ownerMayManageFamilyReminders, normalizeInviteEmail, isValidInviteEmail } from "../src/lib/family-household/policy.ts";
-import { hashInviteToken, generateInviteToken } from "../src/lib/family-household/tokens.ts";
-import { filterRemindersForFamilyPing, sumUpcomingAmountsNpr } from "../src/lib/family-household/yellow-window.ts";
-import {
+import * as module_258 from "../src/lib/family-household/policy.ts";
+const { familyReminderEliteOwnerRequired, ownerMayManageFamilyReminders, normalizeInviteEmail, isValidInviteEmail } = module_258.default ?? module_258;
+import * as module_421 from "../src/lib/family-household/tokens.ts";
+const { hashInviteToken, generateInviteToken } = module_421.default ?? module_421;
+import * as module_515 from "../src/lib/family-household/yellow-window.ts";
+const { filterRemindersForFamilyPing, sumUpcomingAmountsNpr } = module_515.default ?? module_515;
+import * as module_631 from "../src/lib/family-household/db-errors.ts";
+const {
   FAMILY_SCHEMA_UNAVAILABLE_USER_MESSAGE,
   familyHouseholdErrorStatus,
   formatFamilyHouseholdDbError,
   isFamilyHouseholdSchemaMissingError,
-} from "../src/lib/family-household/db-errors.ts";
+} = module_631.default ?? module_631;
 
 test("invite email normalization and validation", () => {
   assert.equal(normalizeInviteEmail("  A@B.Com "), "a@b.com");

@@ -96,7 +96,9 @@ begin
       ('profiles', 'profiles_protect_plan_columns'),
       ('profiles', 'profiles_sync_user_profiles_membership'),
       ('family_household_members', 'family_household_members_protect_privileges'),
-      ('family_reminder_shares', 'family_reminder_shares_protect_identity')
+      ('family_reminder_shares', 'family_reminder_shares_protect_identity'),
+      ('family_household_invitations', 'family_household_invitations_require_manage'),
+      ('family_reminder_shares', 'family_reminder_shares_require_manage')
     ) as t(tbl, tg)
   loop
     select t.tgenabled into v_sev
@@ -125,6 +127,9 @@ begin
       ('public.mark_family_notification_read(uuid)', true),
       ('public.claim_family_ping_batch(uuid,uuid,text)', true),
       ('fire_nepal_private.family_household_enabled()', true),
+      ('fire_nepal_private.household_owner_access_mode(uuid)', true),
+      ('public.family_household_access_mode(uuid)', true),
+      ('fire_nepal_private.family_household_require_manage()', true),
       ('fire_nepal_private.family_reminder_shares_protect_identity()', true),
       ('fire_nepal_private.statement_is_trusted(boolean)', false),
       ('fire_nepal_private.user_profiles_protect_membership_columns()', false),

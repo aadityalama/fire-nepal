@@ -19,6 +19,7 @@ type DetailResponse = {
   membership: FamilyHouseholdMember;
   members: FamilyHouseholdMember[];
   invitations: FamilyHouseholdInvitation[];
+  accessMode?: "manage" | "readonly" | "blocked";
   error?: string;
 };
 
@@ -33,6 +34,8 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
   const [households, setHouseholds] = useState<FamilyHousehold[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailResponse | null>(null);
+  const accessMode = detail?.accessMode ?? "manage";
+  const familyWritesPaused = accessMode !== "manage";
   const [shared, setShared] = useState<FamilySharedReminderView[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [createName, setCreateName] = useState("My Family");
@@ -297,7 +300,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
         {activeId ? (
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || familyWritesPaused}
             onClick={() => void previewNotify()}
             className={`${btnBase} w-full bg-gradient-to-r from-emerald-500 to-lime-400 text-emerald-950 shadow-lg shadow-emerald-500/20 sm:w-auto`}
           >
@@ -369,7 +372,15 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
             <p className="text-sm font-black text-slate-900 dark:text-white">{households[0]?.name}</p>
           )}
 
-          {detail?.membership.role === "owner" ? (
+          {familyWritesPaused ? (
+            <p className="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-3 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-50">
+              {accessMode === "blocked"
+                ? "Family access is blocked while the owner is suspended or archived. Personal reminders still work. Nothing was deleted."
+                : "This Family Workspace is read-only until the owner renews Elite. Invitations, sharing, edits, mark-paid, and notifications are paused. Personal reminders still work."}
+            </p>
+          ) : null}
+
+          {detail?.membership.role === "owner" && !familyWritesPaused ? (
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="email"

@@ -5,12 +5,14 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reminderPatchToUpdate } from "../src/lib/scheduled-reminders/api-mapper.ts";
-import {
+import * as module_242 from "../src/lib/scheduled-reminders/api-mapper.ts";
+const { reminderPatchToUpdate } = module_242.default ?? module_242;
+import * as module_328 from "../src/lib/scheduled-reminders/schedule-logic.ts";
+const {
   formatNextSendLabel,
   nextTheoreticalEmailUtc,
   patchAffectsReminderSchedule,
-} from "../src/lib/scheduled-reminders/schedule-logic.ts";
+} = module_328.default ?? module_328;
 
 test("reminderPatchToUpdate sets updated_at and never writes identity/paid columns", () => {
   const update = reminderPatchToUpdate({
