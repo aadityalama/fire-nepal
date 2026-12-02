@@ -17,7 +17,7 @@ function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
 }
 
-export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> | { id: string } }) {
+export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id } = await Promise.resolve(ctx.params);
   try {
@@ -73,7 +73,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
   }
 }
 
-export async function DELETE(_request: Request, ctx: { params: Promise<{ id: string }> | { id: string } }) {
+export async function DELETE(_request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id } = await Promise.resolve(ctx.params);
   try {

@@ -14,7 +14,7 @@ function bad(msg: string, status = 400) {
   return NextResponse.json({ ok: false, error: msg }, { status });
 }
 
-export async function GET(request: Request, ctx: { params: Promise<{ id: string }> | { id: string } }) {
+export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id: householdId } = await Promise.resolve(ctx.params);
   const url = new URL(request.url);
@@ -31,7 +31,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   }
 }
 
-export async function POST(request: Request, ctx: { params: Promise<{ id: string }> | { id: string } }) {
+export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id: householdId } = await Promise.resolve(ctx.params);
   let raw: unknown;
@@ -62,7 +62,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   }
 }
 
-export async function DELETE(request: Request, ctx: { params: Promise<{ id: string }> | { id: string } }) {
+export async function DELETE(request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id: householdId } = await Promise.resolve(ctx.params);
   const url = new URL(request.url);

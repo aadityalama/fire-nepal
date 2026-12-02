@@ -22,7 +22,7 @@ import {
   MEMBER_PERMANENT_DELETE_CONFIRMATION,
   MEMBER_PERMANENT_DELETE_WARNING,
 } from "@/lib/admin/member-permanent-delete-phrase";
-import { PLAN_SELECTION_EMAIL_SUCCESS_MESSAGE } from "@/lib/membership-plan-selection-email/send-plan-selection-email";
+const PLAN_SELECTION_EMAIL_SUCCESS_MESSAGE = "Plan selection email sent successfully.";
 import { toast } from "@/lib/toast";
 
 function formatNpr(n: number): string {

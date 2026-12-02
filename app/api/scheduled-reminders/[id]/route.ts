@@ -23,7 +23,7 @@ function isNotFoundDbError(err: { code?: string; message?: string } | null | und
   return /0 rows|multiple \(or no\) rows/i.test(err.message ?? "");
 }
 
-export async function PATCH(request: Request, ctx: { params: { id: string } | Promise<{ id: string }> }) {
+export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id } = await Promise.resolve(ctx.params);
   if (!id) return bad("Missing id");
@@ -202,7 +202,7 @@ export async function PATCH(request: Request, ctx: { params: { id: string } | Pr
   }
 }
 
-export async function DELETE(_request: Request, ctx: { params: { id: string } | Promise<{ id: string }> }) {
+export async function DELETE(_request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!isSupabaseConfigured()) return bad("Supabase is not configured", 503);
   const { id } = await Promise.resolve(ctx.params);
   if (!id) return bad("Missing id");
