@@ -316,13 +316,21 @@ export async function revokeInvitation(sb: Sb, householdId: string, inviteId: st
   await assertHouseholdManage(sb, householdId);
   await requireOwnedHousehold(sb, householdId, ownerUserId);
   const admin = requireServiceRole();
-  const { error } = await admin
+  const { data, error } = await admin
     .from("family_household_invitations")
     .update({ status: "revoked", revoked_at: new Date().toISOString() })
     .eq("id", inviteId)
     .eq("household_id", householdId)
-    .eq("status", "pending");
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
   if (error) throwFamilyHouseholdDbError(error.message);
+  if (!data) {
+    throw Object.assign(
+      new Error("Invitation is no longer pending"),
+      { status: 409 },
+    );
+  }
 }
 
 export async function removeMember(sb: Sb, householdId: string, memberId: string, ownerUserId: string) {
