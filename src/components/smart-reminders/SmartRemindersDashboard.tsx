@@ -17,8 +17,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { DashboardSectionHeader } from "@/components/DashboardSectionHeader";
+import { FamilyHouseholdWorkspace } from "@/components/family-household/FamilyHouseholdWorkspace";
 import { WealthDashboardShell } from "@/components/portfolio/WealthDashboardShell";
 import { AiReminderInsightsCard } from "@/components/smart-reminders/AiReminderInsightsCard";
+import { toast } from "sonner";
 import { formatReminderType } from "@/components/smart-reminders/reminder-labels";
 import { priorityAccent } from "@/components/smart-reminders/priority-styles";
 import { ReminderCalendarCard } from "@/components/smart-reminders/ReminderCalendarCard";
@@ -131,7 +133,6 @@ export function SmartRemindersDashboard() {
     markNotificationRead,
     setEmailNotificationsEnabled,
     setUpcomingWithinDays,
-    pushFamilyShareNotice,
   } = useSmartReminders();
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -139,7 +140,28 @@ export function SmartRemindersDashboard() {
   const [formSaving, setFormSaving] = useState(false);
   const [form, setForm] = useState(() => defaultForm(user?.email ?? ""));
   const [historyOpen, setHistoryOpen] = useState(true);
+  const [shareHouseholdId, setShareHouseholdId] = useState("");
+  const [confirmExplicitShare, setConfirmExplicitShare] = useState(false);
+  const [householdOptions, setHouseholdOptions] = useState<Array<{ id: string; name: string }>>([]);
   const isEditing = editingId != null;
+
+  useEffect(() => {
+    if (!sheetOpen || !form.sharedWithFamily) return;
+    void fetch("/api/family-households", { credentials: "include", cache: "no-store" })
+      .then(async (r) => {
+        if (!r.ok) return;
+        const j = (await r.json()) as { ok?: boolean; households?: Array<{ id: string; name: string }> };
+        if (j.ok && j.households?.length) {
+          setHouseholdOptions(j.households.map((h) => ({ id: h.id, name: h.name })));
+          setShareHouseholdId((prev) => prev || j.households![0]!.id);
+        } else {
+          setHouseholdOptions([]);
+        }
+      })
+      .catch(() => {
+        /* best-effort */
+      });
+  }, [sheetOpen, form.sharedWithFamily]);
 
   const now = new Date();
   const upcomingWithin = store.settings.upcomingWithinDays;
@@ -202,16 +224,50 @@ export function SmartRemindersDashboard() {
       title: form.title.trim(),
       notes: form.notes?.trim() ? form.notes.trim() : "",
     };
+    if (payload.sharedWithFamily) {
+      if (!shareHouseholdId) {
+        toast.error("Select a household to share with, or turn off Share with family.");
+        return;
+      }
+      if (!confirmExplicitShare) {
+        toast.error("Confirm explicit sharing — historical shared_with_family flags alone do not expose reminders.");
+        return;
+      }
+    }
     setFormSaving(true);
     try {
+      let reminderId = editingId;
       if (editingId) {
         const ok = await updateReminder(editingId, payload);
         if (!ok) return;
-        closeSheet();
-        return;
+      } else {
+        const created = await addReminder(payload);
+        if (!created) return;
+        reminderId = created.id;
       }
-      await addReminder(payload);
+
+      if (payload.sharedWithFamily && reminderId && shareHouseholdId && confirmExplicitShare) {
+        const shareRes = await fetch(`/api/family-households/${shareHouseholdId}/shares`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reminderId,
+            confirmShare: true,
+            canMarkPaid: true,
+            canEdit: false,
+            autoNotifyFamily: false,
+          }),
+        });
+        const shareJson = (await shareRes.json()) as { ok?: boolean; error?: string };
+        if (!shareRes.ok || !shareJson.ok) {
+          toast.error(shareJson.error ?? "Reminder saved, but family share failed.");
+        } else {
+          toast.success("Shared with household", { description: "Only this reminder is visible to members." });
+        }
+      }
       closeSheet();
+      setConfirmExplicitShare(false);
     } finally {
       setFormSaving(false);
     }
@@ -324,15 +380,18 @@ export function SmartRemindersDashboard() {
           ) : null}
           <button
             type="button"
-            onClick={() => pushFamilyShareNotice("Family board updated — review shared rent + school reminders together.")}
-            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl border px-4 text-sm font-black transition active:scale-[0.99] sm:flex-none ${
+            onClick={() => {
+              const el = document.getElementById("family-household-workspace");
+              if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+            className={`relative z-10 inline-flex min-h-[48px] flex-1 touch-manipulation items-center justify-center gap-2 rounded-2xl border px-4 text-sm font-black transition active:scale-[0.99] sm:min-h-[44px] sm:flex-none ${
               light
                 ? "border-amber-300/70 bg-amber-50/80 text-amber-950 hover:bg-amber-50"
                 : "border-amber-400/25 bg-amber-500/10 text-amber-50 hover:bg-amber-500/15"
             }`}
           >
             <UsersRound size={18} />
-            Ping family board
+            Family Workspace
           </button>
           <div
             className={`flex flex-1 flex-col gap-2 rounded-2xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
@@ -368,6 +427,8 @@ export function SmartRemindersDashboard() {
           </div>
         </section>
 
+        <FamilyHouseholdWorkspace yellowWindowDays={upcomingWithin} />
+
         <section className="grid gap-4 lg:grid-cols-2">
           <UpcomingBillsCard reminders={reminders} upcomingWithinDays={upcomingWithin} onMarkPaid={markReminderPaid} />
           <UpcomingEducationCard reminders={reminders} upcomingWithinDays={upcomingWithin} onMarkPaid={markReminderPaid} />
@@ -392,7 +453,7 @@ export function SmartRemindersDashboard() {
               <Bell className="text-emerald-600 dark:text-emerald-300" size={18} />
               <div>
                 <p className="text-sm font-black text-slate-900 dark:text-white">In-app notifications</p>
-                <p className="text-xs font-semibold text-slate-600 dark:text-zinc-400">Due today, overdue, demo email sends, and family shares.</p>
+                <p className="text-xs font-semibold text-slate-600 dark:text-zinc-400">Due today, overdue, and local alerts. Family pings are delivered from Family Workspace.</p>
               </div>
             </div>
           </div>
@@ -830,19 +891,54 @@ export function SmartRemindersDashboard() {
                 />
               </label>
 
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="grid gap-2">
                 <label className="flex items-center gap-2 text-xs font-black text-slate-800 dark:text-zinc-200">
                   <input
                     type="checkbox"
                     checked={form.sharedWithFamily}
-                    onChange={(e) => setForm((f) => ({ ...f, sharedWithFamily: e.target.checked }))}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, sharedWithFamily: e.target.checked }));
+                      if (!e.target.checked) setConfirmExplicitShare(false);
+                    }}
                     className="h-4 w-4 accent-emerald-600"
                   />
                   Share with family
                 </label>
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
-                  {form.sharedWithFamily ? "Family classification · visible on the family board" : "Personal classification · only you"}
-                </span>
+                {form.sharedWithFamily ? (
+                  <div className={`grid gap-2 rounded-2xl border p-3 ${light ? "border-amber-200/80 bg-amber-50/50" : "border-amber-400/20 bg-amber-500/10"}`}>
+                    <p className="text-[11px] font-semibold text-amber-950 dark:text-amber-50">
+                      Explicit share required. Checking this alone does not expose private history to newly invited members.
+                    </p>
+                    <label className="grid gap-1">
+                      <span className="text-[11px] font-black uppercase tracking-wide text-slate-600 dark:text-zinc-400">Household</span>
+                      <select
+                        value={shareHouseholdId}
+                        onChange={(e) => setShareHouseholdId(e.target.value)}
+                        className={`min-h-[44px] rounded-xl border px-2 text-sm font-bold ${
+                          light ? "border-emerald-200/80 bg-white text-slate-900" : "border-white/10 bg-black/30 text-white"
+                        }`}
+                      >
+                        {!householdOptions.length ? <option value="">No household — create one first</option> : null}
+                        {householdOptions.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs font-black text-slate-800 dark:text-zinc-200">
+                      <input
+                        type="checkbox"
+                        checked={confirmExplicitShare}
+                        onChange={(e) => setConfirmExplicitShare(e.target.checked)}
+                        className="h-4 w-4 accent-emerald-600"
+                      />
+                      I confirm sharing this reminder with authorized household members
+                    </label>
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">Personal · only you</span>
+                )}
               </div>
               </div>
             </div>

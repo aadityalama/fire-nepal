@@ -592,6 +592,236 @@ export type Database = {
         };
         Relationships: [];
       };
+      family_households: {
+        Row: {
+          id: string;
+          name: string;
+          owner_user_id: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          name: string;
+          owner_user_id: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          name?: string;
+          owner_user_id?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      family_household_members: {
+        Row: {
+          id: string;
+          household_id: string;
+          user_id: string;
+          role: string;
+          can_view_shared: boolean;
+          can_edit_shared: boolean;
+          can_mark_paid: boolean;
+          can_ping: boolean;
+          status: string;
+          joined_at: string;
+          removed_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          household_id: string;
+          user_id: string;
+          role: string;
+          can_view_shared?: boolean;
+          can_edit_shared?: boolean;
+          can_mark_paid?: boolean;
+          can_ping?: boolean;
+          status?: string;
+          joined_at?: string;
+          removed_at?: string | null;
+        };
+        Update: {
+          role?: string;
+          can_view_shared?: boolean;
+          can_edit_shared?: boolean;
+          can_mark_paid?: boolean;
+          can_ping?: boolean;
+          status?: string;
+          removed_at?: string | null;
+          joined_at?: string;
+        };
+        Relationships: [];
+      };
+      family_household_invitations: {
+        Row: {
+          id: string;
+          household_id: string;
+          email: string;
+          invited_by: string;
+          token_hash: string;
+          status: string;
+          expires_at: string;
+          accepted_by: string | null;
+          accepted_at: string | null;
+          revoked_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          household_id: string;
+          email: string;
+          invited_by: string;
+          token_hash: string;
+          status?: string;
+          expires_at: string;
+          accepted_by?: string | null;
+          accepted_at?: string | null;
+          revoked_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          email?: string;
+          token_hash?: string;
+          status?: string;
+          expires_at?: string;
+          accepted_by?: string | null;
+          accepted_at?: string | null;
+          revoked_at?: string | null;
+        };
+        Relationships: [];
+      };
+      family_reminder_shares: {
+        Row: {
+          id: string;
+          reminder_id: string;
+          household_id: string;
+          shared_by: string;
+          can_edit: boolean;
+          can_mark_paid: boolean;
+          auto_notify_family: boolean;
+          shared_at: string;
+          revoked_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          reminder_id: string;
+          household_id: string;
+          shared_by: string;
+          can_edit?: boolean;
+          can_mark_paid?: boolean;
+          auto_notify_family?: boolean;
+          shared_at?: string;
+          revoked_at?: string | null;
+        };
+        Update: {
+          can_edit?: boolean;
+          can_mark_paid?: boolean;
+          auto_notify_family?: boolean;
+          shared_by?: string;
+          shared_at?: string;
+          revoked_at?: string | null;
+        };
+        Relationships: [];
+      };
+      family_notifications: {
+        Row: {
+          id: string;
+          household_id: string;
+          recipient_user_id: string;
+          actor_user_id: string | null;
+          kind: string;
+          title: string;
+          body: string;
+          payload: Json;
+          read_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          household_id: string;
+          recipient_user_id: string;
+          actor_user_id?: string | null;
+          kind: string;
+          title: string;
+          body: string;
+          payload?: Json;
+          read_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          title?: string;
+          body?: string;
+          payload?: Json;
+          read_at?: string | null;
+        };
+        Relationships: [];
+      };
+      family_notification_deliveries: {
+        Row: {
+          id: string;
+          notification_id: string;
+          channel: string;
+          status: string;
+          provider_message: string | null;
+          idempotency_key: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          notification_id: string;
+          channel: string;
+          status: string;
+          provider_message?: string | null;
+          idempotency_key: string;
+          created_at?: string;
+        };
+        Update: {
+          status?: string;
+          provider_message?: string | null;
+        };
+        Relationships: [];
+      };
+      family_ping_batches: {
+        Row: {
+          id: string;
+          household_id: string;
+          actor_user_id: string;
+          idempotency_key: string;
+          reminder_count: number;
+          recipient_count: number;
+          email_sent: number;
+          email_failed: number;
+          in_app_sent: number;
+          status: string;
+          summary: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          household_id: string;
+          actor_user_id: string;
+          idempotency_key: string;
+          reminder_count?: number;
+          recipient_count?: number;
+          email_sent?: number;
+          email_failed?: number;
+          in_app_sent?: number;
+          status?: string;
+          summary?: Json;
+          created_at?: string;
+        };
+        Update: {
+          reminder_count?: number;
+          recipient_count?: number;
+          email_sent?: number;
+          email_failed?: number;
+          in_app_sent?: number;
+          status?: string;
+          summary?: Json;
+        };
+        Relationships: [];
+      };
       admin_member_notes: {
         Row: {
           id: string;
@@ -2238,6 +2468,48 @@ export type Database = {
       fire_ai_month_reset_at: {
         Args: { month_ym: string };
         Returns: string;
+      };
+      create_family_household: {
+        Args: { p_name: string };
+        Returns: {
+          id: string;
+          name: string;
+          owner_user_id: string;
+          created_at: string;
+          updated_at: string;
+        };
+      };
+      accept_family_household_invitation: {
+        Args: { p_token_hash: string };
+        Returns: Json;
+      };
+      leave_family_household: {
+        Args: { p_household_id: string };
+        Returns: undefined;
+      };
+      mark_family_notification_read: {
+        Args: { p_notification_id: string };
+        Returns: undefined;
+      };
+      is_active_family_household_member: {
+        Args: { p_household_id: string; p_user_id: string };
+        Returns: boolean;
+      };
+      user_has_active_elite_entitlement: {
+        Args: { p_user_id: string };
+        Returns: boolean;
+      };
+      family_household_access_mode: {
+        Args: { p_household_id: string };
+        Returns: string;
+      };
+      claim_family_ping_batch: {
+        Args: {
+          p_household_id: string;
+          p_actor_user_id: string;
+          p_idempotency_key: string;
+        };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

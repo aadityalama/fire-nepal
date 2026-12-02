@@ -30,6 +30,10 @@
     "db:verify:admin-content": "node scripts/verify-youtube-videos-crud.mjs && node scripts/verify-blog-posts-crud.mjs",
     "test:notification-nav": "npx tsx --test scripts/notification-nav.test.mjs",
     "test:reminders": "node --test scripts/reminders-pipeline.test.mjs && npx tsx --test scripts/reminder-edit-update.test.mjs",
+    "test:family-household": "npx tsx --test scripts/family-household-reminders.test.mjs",
+    "test:family-household-security": "node --test scripts/family-household-security.test.mjs",
+    "db:apply:family-household": "node scripts/apply-family-household-migration.mjs",
+    "db:verify:family-household": "node scripts/verify-family-household-schema.mjs",
     "test:reminder-email": "npx tsx --test scripts/reminder-email-lifecycle.test.mjs",
     "verify:production-reminder-emails": "node scripts/verify-production-reminder-emails.mjs",
     "db:apply:reminder-email-lifecycle": "node scripts/apply-scheduled-reminders-email-lifecycle.mjs",
@@ -74,7 +78,9 @@
     "db:apply-verify:finance-sot": "node scripts/apply-all-finance-sot-migrations.mjs && node scripts/verify-finance-sot-cross-browser.mjs",
     "db:verify:cashflow": "node scripts/verify-cashflow-production.mjs",
     "db:apply-verify:cashflow": "node scripts/apply-cashflow-snapshots-migration.mjs && node scripts/verify-cashflow-production.mjs",
-    "test:insurance-cloud-primary": "node --test scripts/insurance-cloud-primary-dedupe.test.mjs"
+    "test:insurance-cloud-primary": "node --test scripts/insurance-cloud-primary-dedupe.test.mjs",
+    "test:family-local-integration": "node --test scripts/family-local-integration.test.mjs",
+    "family:local:gateway": "node scripts/family-local-gateway.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.10.3",
