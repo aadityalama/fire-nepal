@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BellRing, Loader2, Trash2, UserPlus, Users } from "lucide-react";
+import { BellRing, Loader2, MoreVertical, Pencil, Trash2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
@@ -34,13 +34,18 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
   const [households, setHouseholds] = useState<FamilyHousehold[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailResponse | null>(null);
-  const accessMode = detail?.accessMode ?? "manage";
+  const accessMode = detail?.accessMode ?? "blocked";
   const familyWritesPaused = accessMode !== "manage";
   const [shared, setShared] = useState<FamilySharedReminderView[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [createName, setCreateName] = useState("My Family");
   const [preview, setPreview] = useState<FamilyNotifyPreview | null>(null);
   const [busy, setBusy] = useState(false);
+  const [groupMenu, setGroupMenu] = useState(false);
+  const canManageGroup =
+    detail?.household.id === activeId &&
+    detail?.membership.role === "owner" &&
+    !familyWritesPaused;
 
   const btnBase =
     "relative z-10 inline-flex min-h-[48px] touch-manipulation items-center justify-center gap-2 rounded-xl px-4 text-xs font-black transition active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60 sm:min-h-[44px]";
@@ -183,6 +188,88 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       await loadDetail(activeId);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Network error sending invite");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const manageGroup = async (action: "rename" | "delete") => {
+    if (!activeId || !canManageGroup || busy) return;
+
+    let payload: Record<string, string> = { action };
+
+    if (action === "rename") {
+      const name = window.prompt("Edit Family Name", detail?.household.name ?? "");
+      if (name === null) return;
+      if (!name.trim() || name.trim().length > 120) {
+        toast.error("Enter a valid family name (1–120 characters)");
+        return;
+      }
+      payload = { action, name: name.trim() };
+    } else {
+      const confirmation = window.prompt(
+        "Delete this family group? Members, invitations, shares and group notification history will be removed. Personal reminders will remain. Type DELETE to confirm."
+      );
+      if (confirmation !== "DELETE") return;
+      payload = { action, confirmation };
+    }
+
+    setBusy(true);
+    try {
+      const r = await fetch(`/api/family-households/${activeId}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast.error(j.error ?? "Could not update family group");
+        return;
+      }
+
+      setGroupMenu(false);
+      setPreview(null);
+
+      if (action === "delete") {
+        setDetail(null);
+        setShared([]);
+        setActiveId(null);
+        toast.success("Family group deleted");
+      } else {
+        toast.success("Family name updated");
+        await loadDetail(activeId);
+      }
+
+      await refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Network error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelInvitation = async (inviteId: string) => {
+    if (!activeId || !canManageGroup || busy) return;
+    if (!window.confirm("Cancel this invitation?")) return;
+
+    setBusy(true);
+    try {
+      const r = await fetch(`/api/family-households/${activeId}/invitations`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inviteId, action: "revoke" }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast.error(j.error ?? "Could not cancel invitation");
+        return;
+      }
+      toast.success("Invitation cancelled");
+      await loadDetail(activeId);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Network error");
     } finally {
       setBusy(false);
     }
@@ -372,7 +459,42 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
             <p className="text-sm font-black text-slate-900 dark:text-white">{households[0]?.name}</p>
           )}
 
-          {familyWritesPaused ? (
+          {canManageGroup ? (
+            <div className="relative flex justify-end">
+              <button
+                type="button"
+                aria-label="Manage family group"
+                aria-expanded={groupMenu}
+                disabled={busy}
+                onClick={() => setGroupMenu(!groupMenu)}
+                className={`${btnBase} border border-slate-300 dark:border-white/10`}
+              >
+                <MoreVertical size={18} /> Manage Family
+              </button>
+              {groupMenu ? (
+                <div className="absolute right-0 top-full z-30 mt-2 grid min-w-[220px] gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-white/10 dark:bg-zinc-900">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void manageGroup("rename")}
+                    className={`${btnBase} justify-start text-slate-800 dark:text-white`}
+                  >
+                    <Pencil size={16} /> Edit Family Name
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void manageGroup("delete")}
+                    className={`${btnBase} justify-start text-red-600 dark:text-red-400`}
+                  >
+                    <Trash2 size={16} /> Delete Family Group
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {detail && familyWritesPaused ? (
             <p className="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-3 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-50">
               {accessMode === "blocked"
                 ? "Family access is blocked while the owner is suspended or archived. Personal reminders still work. Nothing was deleted."
@@ -440,8 +562,20 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
                 {detail!.invitations
                   .filter((i) => i.status === "pending")
                   .map((i) => (
-                    <li key={i.id}>
-                      {i.email} · {i.status} · expires {new Date(i.expiresAt).toLocaleString()}
+                    <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                      <span className="break-all">
+                        {i.email} · {i.status} · expires {new Date(i.expiresAt).toLocaleString()}
+                      </span>
+                      {canManageGroup ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void cancelInvitation(i.id)}
+                          className="min-h-[44px] rounded-lg border border-red-500/30 px-3 text-xs font-bold text-red-600 dark:text-red-400"
+                        >
+                          Cancel Invitation
+                        </button>
+                      ) : null}
                     </li>
                   ))}
               </ul>

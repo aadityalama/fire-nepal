@@ -313,6 +313,7 @@ export async function acceptInvitation(
 }
 
 export async function revokeInvitation(sb: Sb, householdId: string, inviteId: string, ownerUserId: string) {
+  await assertHouseholdManage(sb, householdId);
   await requireOwnedHousehold(sb, householdId, ownerUserId);
   const admin = requireServiceRole();
   const { error } = await admin

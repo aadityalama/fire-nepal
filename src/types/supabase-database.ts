@@ -2483,6 +2483,14 @@ export type Database = {
         Args: { p_token_hash: string };
         Returns: Json;
       };
+      rename_family_household: {
+        Args: { p_household_id: string; p_name: string };
+        Returns: undefined;
+      };
+      delete_family_household: {
+        Args: { p_household_id: string; p_confirmation: string };
+        Returns: undefined;
+      };
       leave_family_household: {
         Args: { p_household_id: string };
         Returns: undefined;
