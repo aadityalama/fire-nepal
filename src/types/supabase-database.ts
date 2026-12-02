@@ -2483,6 +2483,10 @@ export type Database = {
         Args: { p_token_hash: string };
         Returns: Json;
       };
+      unshare_personal_reminder: {
+        Args: { p_reminder_id: string };
+        Returns: undefined;
+      };
       rename_family_household: {
         Args: { p_household_id: string; p_name: string };
         Returns: undefined;

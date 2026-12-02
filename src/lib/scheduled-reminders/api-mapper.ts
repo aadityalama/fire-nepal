@@ -109,7 +109,7 @@ export function reminderToInsert(
     notify_overdue: body.notifyOverdue,
     reminder_type: body.reminderType,
     notes: body.notes?.trim() || null,
-    shared_with_family: body.sharedWithFamily,
+    shared_with_family: false,
     is_completed: false,
     is_archived: false,
     email_enabled: opts?.emailEnabled ?? body.emailEnabled !== false,
@@ -135,7 +135,6 @@ export function reminderPatchToUpdate(patch: Partial<CreateScheduledReminderBody
   if (patch.notifyOverdue !== undefined) out.notify_overdue = patch.notifyOverdue;
   if (patch.reminderType != null) out.reminder_type = patch.reminderType;
   if (patch.notes !== undefined) out.notes = patch.notes?.trim() || null;
-  if (patch.sharedWithFamily !== undefined) out.shared_with_family = patch.sharedWithFamily;
   if (patch.emailEnabled !== undefined) out.email_enabled = patch.emailEnabled;
   if (patch.isArchived !== undefined) out.is_archived = patch.isArchived;
   out.updated_at = new Date().toISOString();

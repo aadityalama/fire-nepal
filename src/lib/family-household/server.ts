@@ -424,11 +424,6 @@ export async function shareReminderWithHousehold(
       .single();
     if (error) throwFamilyHouseholdDbError(error.message);
 
-    await sb
-      .from("scheduled_reminders")
-      .update({ shared_with_family: true, updated_at: new Date().toISOString() })
-      .eq("id", input.reminderId)
-      .eq("user_id", input.userId);
 
     return mapShare(data as never);
   }
@@ -447,11 +442,6 @@ export async function shareReminderWithHousehold(
     .single();
   if (error) throwFamilyHouseholdDbError(error.message);
 
-  await sb
-    .from("scheduled_reminders")
-    .update({ shared_with_family: true, updated_at: new Date().toISOString() })
-    .eq("id", input.reminderId)
-    .eq("user_id", input.userId);
 
   return mapShare(data as never);
 }
@@ -478,18 +468,7 @@ export async function revokeReminderShare(
     .eq("id", input.shareId);
   if (upErr) throwFamilyHouseholdDbError(upErr.message);
 
-  const { count } = await admin
-    .from("family_reminder_shares")
-    .select("id", { count: "exact", head: true })
-    .eq("reminder_id", share.reminder_id)
-    .is("revoked_at", null);
-  if (!count) {
-    await sb
-      .from("scheduled_reminders")
-      .update({ shared_with_family: false, updated_at: new Date().toISOString() })
-      .eq("id", share.reminder_id)
-      .eq("user_id", input.userId);
-  }
+
 }
 
 async function loadShareableRows(sb: Sb, householdId: string): Promise<ShareableReminderRow[]> {

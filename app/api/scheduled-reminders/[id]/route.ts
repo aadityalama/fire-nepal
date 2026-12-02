@@ -171,6 +171,19 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       patch.notifyOverdue = registered.notifyOverdue;
     }
 
+    if (patch.sharedWithFamily === false) {
+      const { error: unshareError } = await sb.rpc(
+        "unshare_personal_reminder",
+        { p_reminder_id: id },
+      );
+      if (unshareError) {
+        return bad(
+          formatScheduledRemindersDbError(unshareError.message),
+          unshareError.code === "42501" ? 403 : 500,
+        );
+      }
+    }
+
     const update = reminderPatchToUpdate(patch);
     // Hard-guard: never rewrite identity / paid / history columns on edit.
     delete (update as Record<string, unknown>).user_id;
@@ -179,7 +192,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     delete (update as Record<string, unknown>).last_email_sent_at;
 
     const meaningfulKeys = Object.keys(update).filter((k) => k !== "updated_at");
-    if (!meaningfulKeys.length) return bad("No valid fields to update");
+    if (!meaningfulKeys.length && patch.sharedWithFamily !== false) return bad("No valid fields to update");
 
     const { data, error } = await sb
       .from("scheduled_reminders")
