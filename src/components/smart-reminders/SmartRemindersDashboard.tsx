@@ -264,6 +264,10 @@ export function SmartRemindersDashboard() {
           toast.error(shareJson.error ?? "Reminder saved, but family share failed.");
         } else {
           toast.success("Shared with household", { description: "Only this reminder is visible to members." });
+          closeSheet();
+          setConfirmExplicitShare(false);
+          window.location.reload();
+          return;
         }
       }
       closeSheet();

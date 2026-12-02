@@ -313,15 +313,24 @@ export async function acceptInvitation(
 }
 
 export async function revokeInvitation(sb: Sb, householdId: string, inviteId: string, ownerUserId: string) {
+  await assertHouseholdManage(sb, householdId);
   await requireOwnedHousehold(sb, householdId, ownerUserId);
   const admin = requireServiceRole();
-  const { error } = await admin
+  const { data, error } = await admin
     .from("family_household_invitations")
     .update({ status: "revoked", revoked_at: new Date().toISOString() })
     .eq("id", inviteId)
     .eq("household_id", householdId)
-    .eq("status", "pending");
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
   if (error) throwFamilyHouseholdDbError(error.message);
+  if (!data) {
+    throw Object.assign(
+      new Error("Invitation is no longer pending"),
+      { status: 409 },
+    );
+  }
 }
 
 export async function removeMember(sb: Sb, householdId: string, memberId: string, ownerUserId: string) {
@@ -415,11 +424,6 @@ export async function shareReminderWithHousehold(
       .single();
     if (error) throwFamilyHouseholdDbError(error.message);
 
-    await sb
-      .from("scheduled_reminders")
-      .update({ shared_with_family: true, updated_at: new Date().toISOString() })
-      .eq("id", input.reminderId)
-      .eq("user_id", input.userId);
 
     return mapShare(data as never);
   }
@@ -438,11 +442,6 @@ export async function shareReminderWithHousehold(
     .single();
   if (error) throwFamilyHouseholdDbError(error.message);
 
-  await sb
-    .from("scheduled_reminders")
-    .update({ shared_with_family: true, updated_at: new Date().toISOString() })
-    .eq("id", input.reminderId)
-    .eq("user_id", input.userId);
 
   return mapShare(data as never);
 }
@@ -469,18 +468,7 @@ export async function revokeReminderShare(
     .eq("id", input.shareId);
   if (upErr) throwFamilyHouseholdDbError(upErr.message);
 
-  const { count } = await admin
-    .from("family_reminder_shares")
-    .select("id", { count: "exact", head: true })
-    .eq("reminder_id", share.reminder_id)
-    .is("revoked_at", null);
-  if (!count) {
-    await sb
-      .from("scheduled_reminders")
-      .update({ shared_with_family: false, updated_at: new Date().toISOString() })
-      .eq("id", share.reminder_id)
-      .eq("user_id", input.userId);
-  }
+
 }
 
 async function loadShareableRows(sb: Sb, householdId: string): Promise<ShareableReminderRow[]> {
