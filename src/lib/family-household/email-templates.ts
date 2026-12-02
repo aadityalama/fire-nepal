@@ -86,21 +86,34 @@ export function buildFamilyInviteEmail(input: {
   acceptUrl: string;
   expiresAtIso: string;
 }): { subject: string; html: string; text: string } {
+  const expiry = new Date(input.expiresAtIso);
+  const formattedExpiry = Number.isNaN(expiry.getTime())
+    ? input.expiresAtIso
+    : expiry.toLocaleString("en-US", {
+        dateStyle: "long",
+        timeStyle: "short",
+        timeZone: "Asia/Kathmandu",
+      }) + " (Nepal Time)";
   const subject = `You're invited to ${input.householdName} on FIRE Nepal`;
   const html = `<!doctype html>
 <html><body style="font-family:system-ui,sans-serif;background:#ecfdf5;color:#064e3b;padding:24px;">
   <div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #a7f3d0;border-radius:16px;padding:24px;">
     <h1 style="margin:0 0 12px;font-size:20px;">Join ${escapeHtml(input.householdName)}</h1>
-    <p style="margin:0 0 12px;font-size:14px;"><strong>${escapeHtml(input.inviterLabel)}</strong> invited you to a FIRE Nepal family household for shared bill reminders.</p>
-    <p style="margin:0 0 16px;font-size:13px;">Sign in with this email address to accept. Invitation expires ${escapeHtml(input.expiresAtIso)}.</p>
+    <p style="margin:0 0 12px;font-size:14px;"><strong>${escapeHtml(input.inviterLabel)}</strong> invited you to join their Family Workspace on FIRE Nepal.</p>
+    <p style="margin:0 0 16px;font-size:14px;">Stay connected with your family and share important reminders and information.</p>
+    <p style="margin:0 0 16px;font-size:13px;">Sign in with this email address to accept. Invitation expires ${escapeHtml(formattedExpiry)}.</p>
     <a href="${escapeHtml(input.acceptUrl)}" style="display:inline-block;padding:12px 18px;border-radius:12px;background:#059669;color:#ecfdf5;font-weight:800;text-decoration:none;">Accept invitation</a>
+    <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid #d1fae5;font-size:13px;font-weight:700;text-align:center;color:#047857;">Stay Connected. Share Important Reminders. Care for Your Family.</p>
   </div>
 </body></html>`;
   const text = [
     `Join ${input.householdName} on FIRE Nepal`,
-    `${input.inviterLabel} invited you to a family household.`,
+    `${input.inviterLabel} invited you to join their Family Workspace on FIRE Nepal.`,
+    "Stay connected with your family and share important reminders and information.",
     `Accept (sign in with this email): ${input.acceptUrl}`,
-    `Expires: ${input.expiresAtIso}`,
+    `Expires: ${formattedExpiry}`,
+    "",
+    "Stay Connected. Share Important Reminders. Care for Your Family.",
   ].join("\n");
   return { subject, html, text };
 }
