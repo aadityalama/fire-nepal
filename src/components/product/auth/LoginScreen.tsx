@@ -32,7 +32,6 @@ export function LoginScreen() {
   useEffect(() => {
     if (loading) return;
     if (!user) return;
-    router.prefetch(next);
     router.replace(next);
     console.log("[auth] Redirect completed", { next });
   }, [loading, user, router, next]);
@@ -65,9 +64,6 @@ export function LoginScreen() {
       return;
     }
     setLoginPhase("signing");
-    router.prefetch(next);
-    router.replace(next);
-    console.log("[auth] Redirect completed", { next });
   }
 
   const buttonLabel = loginPhase === "loading" ? "Loading..." : loginPhase === "signing" ? "Signing you in..." : "Continue";

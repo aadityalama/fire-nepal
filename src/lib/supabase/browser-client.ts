@@ -7,12 +7,6 @@ let authShouldPersist = true;
 
 const AUTH_PERSISTENCE_KEY = "fire-nepal-supabase-remember-me";
 
-type BrowserAuthStorage = {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem: (key: string) => void;
-};
-
 function resolvePersistentPreference(): boolean {
   if (typeof window === "undefined") return true;
   const local = window.localStorage.getItem(AUTH_PERSISTENCE_KEY);
@@ -21,32 +15,6 @@ function resolvePersistentPreference(): boolean {
   const session = window.sessionStorage.getItem(AUTH_PERSISTENCE_KEY);
   if (session === "false") return false;
   return true;
-}
-
-function selectedStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  return authShouldPersist ? window.localStorage : window.sessionStorage;
-}
-
-function createAuthStorage(): BrowserAuthStorage {
-  return {
-    getItem(key) {
-      if (typeof window === "undefined") return null;
-      return window.localStorage.getItem(key) ?? window.sessionStorage.getItem(key);
-    },
-    setItem(key, value) {
-      const target = selectedStorage();
-      if (!target || typeof window === "undefined") return;
-      const other = authShouldPersist ? window.sessionStorage : window.localStorage;
-      target.setItem(key, value);
-      other.removeItem(key);
-    },
-    removeItem(key) {
-      if (typeof window === "undefined") return;
-      window.localStorage.removeItem(key);
-      window.sessionStorage.removeItem(key);
-    },
-  };
 }
 
 export function setSupabaseAuthRememberMe(rememberMe: boolean): void {
@@ -82,7 +50,6 @@ export function getSupabaseBrowserClient() {
         autoRefreshToken: true,
         detectSessionInUrl: true,
         persistSession: true,
-        storage: createAuthStorage(),
       },
     });
   }
