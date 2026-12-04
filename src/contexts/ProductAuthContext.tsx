@@ -1,6 +1,7 @@
 "use client";
 
 import type { Session, User } from "@supabase/supabase-js";
+import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   clearProductAuthSession,
@@ -8,7 +9,20 @@ import {
   saveProductAuthSession,
   type ProductAuthUser,
 } from "@/lib/product-auth-storage";
+import {
+  clearPendingSignupAvatar,
+  loadPendingSignupAvatar,
+  savePendingSignupAvatar,
+} from "@/lib/pending-signup-avatar";
+import { canCallProtectedUserApis, isAuthSurfacePath, sessionFromSignInIsReady } from "@/lib/auth-session-gate";
+import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
+import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
 import { getPublicSiteOrigin } from "@/lib/public-site-url";
+import {
+  clearSupabaseAuthTokenCookiesInBrowser,
+  consumeAuthCookieWriteRejection,
+  shouldRecoverOversizedAuthCookies,
+} from "@/lib/supabase/auth-cookie-recovery";
 import {
   getSupabaseAuthRememberMe,
   getSupabaseBrowserClient,
@@ -26,6 +40,12 @@ export type SignupOptions = {
 type ProductAuthContextValue = {
   user: ProductAuthUser | null;
   loading: boolean;
+  /**
+   * True once the initial auth bootstrap finished AND a user session is present.
+   * Use this (not bare `user`) before calling protected APIs so login pages
+   * never race membership/reminders/finance against an incomplete cookie write.
+   */
+  authReady: boolean;
   /** Supabase session only: true if `public.admin_users` contains this user. Always false for legacy auth. */
   isAdmin: boolean;
   /** True only when session email is the NEPSE Hub Admin allowlist (server-verified). */
@@ -57,7 +77,7 @@ const LOGIN_TIMEOUT_MS = 12_000;
 
 function mapSupabaseUser(u: User): ProductAuthUser {
   const meta = u.user_metadata as Record<string, unknown> | undefined;
-  const avatarUrl =
+  const rawAvatar =
     typeof meta?.avatar_url === "string"
       ? meta.avatar_url
       : typeof meta?.avatarUrl === "string"
@@ -68,9 +88,24 @@ function mapSupabaseUser(u: User): ProductAuthUser {
     email: (u.email ?? "").toLowerCase(),
     name: "",
     createdAt: u.created_at,
-    avatarUrl,
+    // Never mirror Base64/data URLs into client auth storage.
+    avatarUrl: sanitizeAvatarForClientMirror(rawAvatar),
     emailVerified: Boolean(u.email_confirmed_at),
   };
+}
+
+async function flushPendingSignupAvatarToStorage(): Promise<string | null> {
+  const pending = loadPendingSignupAvatar();
+  if (!pending) return null;
+  try {
+    const url = await uploadProfileAvatar(pending);
+    clearPendingSignupAvatar();
+    return url;
+  } catch (e) {
+    console.error("[auth] pending signup avatar upload failed", e);
+    // Keep pending so the user can retry from profile; do not block auth.
+    return null;
+  }
 }
 
 async function fetchSessionUser(): Promise<ProductAuthUser | null> {
@@ -135,11 +170,12 @@ function mapAuthError(error: unknown): string {
     error instanceof AuthRequestTimeoutError ||
     lower.includes("failed to fetch") ||
     lower.includes("fetch failed") ||
+    lower.includes("load failed") ||
     lower.includes("networkerror") ||
     lower.includes("network request failed") ||
     (typeof navigator !== "undefined" && navigator.onLine === false)
   ) {
-    return "Network connection issue. Check your internet connection and try again.";
+    return "Network connection issue. Check your internet connection and try again. If this keeps happening after sign-in, clear website data for firenepal.com and sign in again.";
   }
   if (status >= 500 || lower.includes("server") || lower.includes("service unavailable")) {
     return "Server unavailable. Please try again in a moment.";
@@ -148,6 +184,7 @@ function mapAuthError(error: unknown): string {
 }
 
 export function ProductAuthProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [user, setUser] = useState<ProductAuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -189,9 +226,27 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (isSupabaseConfigured()) {
       let cancelled = false;
-      const sb = getSupabaseBrowserClient();
       void (async () => {
         try {
+          // Recover only when auth-token cookie chunk count is absurdly high.
+          // Do not clear on ordinary network failures.
+          if (typeof document !== "undefined") {
+            const names = document.cookie
+              .split(";")
+              .map((part) => part.trim().split("=")[0] ?? "")
+              .filter(Boolean);
+            if (shouldRecoverOversizedAuthCookies(names)) {
+              clearSupabaseAuthTokenCookiesInBrowser();
+              clearProductAuthSession();
+              if (!cancelled) {
+                setUser(null);
+                setLoading(false);
+              }
+              return;
+            }
+          }
+
+          const sb = getSupabaseBrowserClient();
           const { data, error } = await withAuthTimeout(sb.auth.getSession());
           if (cancelled) return;
           if (error) throw error;
@@ -212,6 +267,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           if (!cancelled) setLoading(false);
         }
       })();
+      const sb = getSupabaseBrowserClient();
       const {
         data: { subscription },
       } = sb.auth.onAuthStateChange((_event, session) => {
@@ -247,7 +303,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      if (!isSupabaseConfigured() || !user) {
+      if (!isSupabaseConfigured() || !canCallProtectedUserApis({ loading, userId: user?.id })) {
         if (!cancelled) {
           setIsAdmin(false);
           setIsNepseHubAdmin(false);
@@ -260,6 +316,13 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       }
       try {
         const r = await fetch("/api/auth/admin-status", { credentials: "include", cache: "no-store" });
+        if (r.status === 401) {
+          if (!cancelled) {
+            setIsAdmin(false);
+            setIsNepseHubAdmin(false);
+          }
+          return;
+        }
         const j = (await r.json().catch(() => ({}))) as { isAdmin?: boolean; isNepseHubAdmin?: boolean };
         if (!cancelled) {
           setIsAdmin(Boolean(j.isAdmin));
@@ -275,20 +338,42 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, loading]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured() || !user?.id) return;
+    if (!isSupabaseConfigured() || !canCallProtectedUserApis({ loading, userId: user?.id })) return;
+    // Re-runs when pathname leaves /login after sign-in so hydrate is not skipped forever.
+    if (isAuthSurfacePath(pathname)) return;
+
     let cancelled = false;
-    void hydrateAuthenticatedFinanceCache(user.id).catch((error) => {
-      if (!cancelled && process.env.NODE_ENV !== "production") {
-        console.error("[auth] finance cloud cache hydrate failed", error);
-      }
-    });
+    let idleId: number | null = null;
+    let timeoutId: number | null = null;
+
+    const runHydrate = () => {
+      if (cancelled || !user?.id) return;
+      void hydrateAuthenticatedFinanceCache(user.id).catch((error) => {
+        if (!cancelled && process.env.NODE_ENV !== "production") {
+          console.error("[auth] finance cloud cache hydrate failed", error);
+        }
+      });
+    };
+
+    // Defer finance hydration so hub shell can paint first; never block login redirect.
+    const w = typeof window !== "undefined" ? window : null;
+    if (w && typeof w.requestIdleCallback === "function") {
+      idleId = w.requestIdleCallback(runHydrate, { timeout: 1500 });
+    } else if (w) {
+      timeoutId = w.setTimeout(runHydrate, 0);
+    }
+
     return () => {
       cancelled = true;
+      if (idleId != null && w && typeof w.cancelIdleCallback === "function") {
+        w.cancelIdleCallback(idleId);
+      }
+      if (timeoutId != null && w) w.clearTimeout(timeoutId);
     };
-  }, [user?.id]);
+  }, [user?.id, loading, pathname]);
 
   const login = useCallback(async (email: string, password: string, rememberMe = true): Promise<LoginResult> => {
     if (loginInFlightRef.current) return loginInFlightRef.current;
@@ -314,12 +399,14 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             return { ok: false, error: mapAuthError(error) };
           }
           let session: Session | null = data.session;
-          if (!session) {
+          // Only fall back to getSession/refresh when sign-in did not return a session.
+          // Avoids redundant token round-trips that inflate login latency.
+          if (!sessionFromSignInIsReady(session)) {
             const current = await sb.auth.getSession();
             if (current.error) throw current.error;
             session = current.data.session;
           }
-          if (!session) {
+          if (!sessionFromSignInIsReady(session)) {
             const refreshed = await sb.auth.refreshSession();
             if (refreshed.error) throw refreshed.error;
             session = refreshed.data.session;
@@ -328,6 +415,22 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           if (!authUser || !session) {
             console.error("[auth] Authentication error", "Supabase did not create a session.");
             return { ok: false, error: "Sign-in succeeded but no session was created. Please try again." };
+          }
+          if (consumeAuthCookieWriteRejection()) {
+            console.error("[auth] Authentication error", "oversized auth cookie write refused");
+            clearSupabaseAuthTokenCookiesInBrowser();
+            clearProductAuthSession();
+            setUser(null);
+            try {
+              await sb.auth.signOut({ scope: "local" });
+            } catch {
+              /* ignore */
+            }
+            return {
+              ok: false,
+              error:
+                "Sign-in was blocked because the authentication session is too large for browser cookies. Clear website data for firenepal.com, ensure the account profile photo is not stored in auth metadata, then try again.",
+            };
           }
           console.log("[auth] Session created", { userId: authUser.id, expiresAt: session.expires_at ?? null });
           const pu = mapSupabaseUser(authUser);
@@ -393,6 +496,8 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       try {
         const sb = getSupabaseBrowserClient();
         const origin = typeof window !== "undefined" ? window.location.origin : "";
+        // Never put Base64 / data URLs into auth metadata (cookie overflow risk).
+        savePendingSignupAvatar(opts.avatarUrl ?? null);
         const { data, error } = await sb.auth.signUp({
           email: trimmed,
           password,
@@ -400,7 +505,6 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             emailRedirectTo: `${origin}/auth/callback`,
             data: {
               name: name.trim(),
-              avatar_url: opts.avatarUrl ?? undefined,
             },
           },
         });
@@ -410,9 +514,9 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
         const identities = data.user?.identities;
         const isExistingUserSignupAttempt = Array.isArray(identities) && identities.length === 0;
         if (data.user && !isExistingUserSignupAttempt) {
-          const origin = getPublicSiteOrigin() || (typeof window !== "undefined" ? window.location.origin : "");
-          if (origin) {
-            void fetch(`${origin}/api/admin-notifications/new-user`, {
+          const notifyOrigin = getPublicSiteOrigin() || (typeof window !== "undefined" ? window.location.origin : "");
+          if (notifyOrigin) {
+            void fetch(`${notifyOrigin}/api/admin-notifications/new-user`, {
               method: "POST",
               credentials: "include",
               headers: { "Content-Type": "application/json" },
@@ -434,9 +538,10 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           const pu = mapSupabaseUser(data.user);
           setUser(pu);
           saveProductAuthSession({ version: 1, user: pu, accessToken: "mock" });
+          const uploadedAvatarUrl = await flushPendingSignupAvatarToStorage();
           const profileRes = await upsertUserProfileFields(sb, data.user.id, {
             full_name: name.trim(),
-            avatar_url: opts.avatarUrl ?? null,
+            ...(uploadedAvatarUrl ? { avatar_url: uploadedAvatarUrl } : {}),
           });
           if (profileRes.error) {
             console.error("[auth] user_profiles upsert after signup:", profileRes.error);
@@ -498,18 +603,16 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
         const pu = mapSupabaseUser(data.user);
         setUser(pu);
         saveProductAuthSession({ version: 1, user: pu, accessToken: "mock" });
-        const meta = data.user.user_metadata as Record<string, unknown> | undefined;
-        const avatarFromMeta =
-          typeof meta?.avatar_url === "string"
-            ? meta.avatar_url
-            : typeof meta?.avatarUrl === "string"
-              ? meta.avatarUrl
-              : null;
-        const profileRes = await upsertUserProfileFields(sb, data.user.id, {
-          avatar_url: avatarFromMeta ?? pu.avatarUrl,
-        });
-        if (profileRes.error) {
-          console.error("[auth] user_profiles upsert after verify:", profileRes.error);
+        // Prefer pending signup photo (sessionStorage) → Storage HTTPS URL.
+        // Never copy Base64 from user_metadata into profiles.
+        const uploadedAvatarUrl = await flushPendingSignupAvatarToStorage();
+        if (uploadedAvatarUrl) {
+          const profileRes = await upsertUserProfileFields(sb, data.user.id, {
+            avatar_url: uploadedAvatarUrl,
+          });
+          if (profileRes.error) {
+            console.error("[auth] user_profiles upsert after verify:", profileRes.error);
+          }
         }
         return { ok: true as const };
       } catch (e) {
@@ -584,15 +687,19 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
     }
     await fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => undefined);
     clearProductAuthSession();
+    clearPendingSignupAvatar();
     setUser(null);
     setIsAdmin(false);
     setIsNepseHubAdmin(false);
   }, []);
 
+  const authReady = canCallProtectedUserApis({ loading, userId: user?.id });
+
   const value = useMemo(
     () => ({
       user,
       loading,
+      authReady,
       isAdmin,
       isNepseHubAdmin,
       authMode,
@@ -603,7 +710,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       resendVerification,
       logout,
     }),
-    [user, loading, isAdmin, isNepseHubAdmin, authMode, refreshSession, login, signup, verifyEmail, resendVerification, logout],
+    [user, loading, authReady, isAdmin, isNepseHubAdmin, authMode, refreshSession, login, signup, verifyEmail, resendVerification, logout],
   );
 
   return <ProductAuthContext.Provider value={value}>{children}</ProductAuthContext.Provider>;

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import type { PremiumMemberProfileFields } from "@/lib/fire-premium-profile";
+import { isDataImageUrl } from "@/lib/profile-avatar";
+import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser-client";
 import { getCurrentUserProfile, saveCurrentUserProfile } from "@/services/user-profile-supabase";
 
@@ -37,7 +39,13 @@ export function useCurrentUserProfile(): {
   const saveProfile = useCallback(
     async (fields: PremiumMemberProfileFields) => {
       if (!user) throw new Error("Sign in to save your profile.");
-      const next = await saveCurrentUserProfile(getSupabaseBrowserClient(), user.id, fields);
+      let nextFields = fields;
+      const avatarDataUrl = fields.avatarDataUrl;
+      if (avatarDataUrl && isDataImageUrl(avatarDataUrl)) {
+        const avatarUrl = await uploadProfileAvatar(avatarDataUrl);
+        nextFields = { ...fields, avatarDataUrl: avatarUrl };
+      }
+      const next = await saveCurrentUserProfile(getSupabaseBrowserClient(), user.id, nextFields);
       setProfile(next);
       window.dispatchEvent(new CustomEvent(CURRENT_USER_PROFILE_UPDATED_EVENT, { detail: next }));
       return next;

@@ -29,6 +29,10 @@ export function sanitizeInternalNextPath(
   }
   if (!decoded.startsWith("/") || decoded.startsWith("//")) return fallback;
 
+  if (decoded.includes("\\") || /[\u0000-\u001f\u007f]/.test(decoded)) {
+    return fallback;
+  }
+
   const base = pathnameOnly(decoded);
   const lower = base.toLowerCase();
   if (AUTH_PATH_EXACT.has(lower)) return fallback;

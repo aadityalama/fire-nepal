@@ -1,4 +1,6 @@
-/** Mock auth persistence (STEP 6A) — replace with real backend later. */
+import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
+
+/** Client mirror of auth user (non-authoritative). Never store Base64 avatars here. */
 
 export const PRODUCT_AUTH_STORAGE_KEY = "fire-nepal-product-auth-v1";
 
@@ -7,7 +9,7 @@ export type ProductAuthUser = {
   email: string;
   name: string;
   createdAt: string;
-  /** Data URL or HTTPS URL; large blobs should stay server-side in production. */
+  /** HTTPS URL only in storage; data URLs are stripped. */
   avatarUrl?: string | null;
   emailVerified?: boolean;
 };
@@ -28,7 +30,13 @@ function safeParse(raw: string | null): ProductAuthSession | null {
   try {
     const v = JSON.parse(raw) as ProductAuthSession;
     if (v?.version !== 1 || !v.user?.email || !v.user?.id) return null;
-    return v;
+    return {
+      ...v,
+      user: {
+        ...v.user,
+        avatarUrl: sanitizeAvatarForClientMirror(v.user.avatarUrl),
+      },
+    };
   } catch {
     return null;
   }
@@ -46,9 +54,16 @@ export function saveProductAuthSession(session: ProductAuthSession, options: Sav
   if (typeof window === "undefined") return;
   const persistent = options.persistent !== false;
   try {
+    const safe: ProductAuthSession = {
+      ...session,
+      user: {
+        ...session.user,
+        avatarUrl: sanitizeAvatarForClientMirror(session.user.avatarUrl),
+      },
+    };
     const target = persistent ? window.localStorage : window.sessionStorage;
     const other = persistent ? window.sessionStorage : window.localStorage;
-    target.setItem(PRODUCT_AUTH_STORAGE_KEY, JSON.stringify(session));
+    target.setItem(PRODUCT_AUTH_STORAGE_KEY, JSON.stringify(safe));
     other.removeItem(PRODUCT_AUTH_STORAGE_KEY);
   } catch {
     /* quota */
