@@ -1,11 +1,16 @@
 import { createBrowserClient } from "@supabase/ssr";
+import { parse, serialize } from "cookie";
 import type { Database } from "@/types/supabase-database";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
 let browserClient: ReturnType<typeof createBrowserClient<Database>> | null = null;
 let authShouldPersist = true;
+let clientPersistMode: boolean | null = null;
 
 const AUTH_PERSISTENCE_KEY = "fire-nepal-supabase-remember-me";
+
+/** Align with legacy remember-me window (30 days). SSR default is 400d when Remember Me is on. */
+const REMEMBER_ME_MAX_AGE_SEC = 60 * 60 * 24 * 30;
 
 function resolvePersistentPreference(): boolean {
   if (typeof window === "undefined") return true;
@@ -31,6 +36,11 @@ export function setSupabaseAuthRememberMe(rememberMe: boolean): void {
   } catch {
     /* storage can be unavailable in private browsing */
   }
+  // Recreate client so the next login writes cookies with the chosen lifetime.
+  if (clientPersistMode !== null && clientPersistMode !== rememberMe) {
+    browserClient = null;
+    clientPersistMode = null;
+  }
 }
 
 export function getSupabaseAuthRememberMe(): boolean {
@@ -38,14 +48,42 @@ export function getSupabaseAuthRememberMe(): boolean {
   return authShouldPersist;
 }
 
+function createRememberMeAwareCookies() {
+  return {
+    getAll() {
+      if (typeof document === "undefined") return [];
+      const parsed = parse(document.cookie);
+      return Object.keys(parsed).map((name) => ({ name, value: parsed[name] ?? "" }));
+    },
+    setAll(cookiesToSet: { name: string; value: string; options?: Record<string, unknown> }[]) {
+      if (typeof document === "undefined") return;
+      for (const { name, value, options } of cookiesToSet) {
+        const next: Record<string, unknown> = { ...(options ?? {}) };
+        const clearing = !value || next.maxAge === 0;
+        if (!clearing) {
+          if (authShouldPersist) {
+            next.maxAge = typeof next.maxAge === "number" ? next.maxAge : REMEMBER_ME_MAX_AGE_SEC;
+          } else {
+            // Session cookie: drop maxAge so the browser discards it on exit.
+            delete next.maxAge;
+          }
+        }
+        document.cookie = serialize(name, value, next as Parameters<typeof serialize>[2]);
+      }
+    },
+  };
+}
+
 /** Singleton browser client (Auth + Realtime + Postgres). */
 export function getSupabaseBrowserClient() {
   if (!isSupabaseConfigured()) {
     throw new Error("Supabase is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY).");
   }
+  authShouldPersist = resolvePersistentPreference();
   if (!browserClient) {
-    authShouldPersist = resolvePersistentPreference();
+    clientPersistMode = authShouldPersist;
     browserClient = createBrowserClient<Database>(getSupabaseUrl(), getSupabaseAnonKey(), {
+      cookies: createRememberMeAwareCookies(),
       auth: {
         autoRefreshToken: true,
         detectSessionInUrl: true,

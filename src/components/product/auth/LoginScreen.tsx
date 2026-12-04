@@ -7,6 +7,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AuthGlassShell } from "@/components/product/auth/AuthGlassShell";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { DEFAULT_POST_LOGIN_PATH, sanitizeInternalNextPath } from "@/lib/auth-redirect";
+import {
+  clearSupabaseAuthTokenCookiesInBrowser,
+  shouldRecoverOversizedAuthCookies,
+} from "@/lib/supabase/auth-cookie-recovery";
 import { FORM_MESSAGES, focusFirstInvalid } from "@/lib/ux/form-messages";
 
 function decodeNext(raw: string | null): string {
@@ -20,6 +24,7 @@ export function LoginScreen() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const next = decodeNext(searchParams.get("next"));
+  const authRecovery = searchParams.get("auth_recovery") === "1";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
@@ -28,6 +33,17 @@ export function LoginScreen() {
   const busy = loginPhase !== "idle";
   const errorId = useId();
   const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const names = document.cookie
+      .split(";")
+      .map((part) => part.trim().split("=")[0] ?? "")
+      .filter(Boolean);
+    if (authRecovery || shouldRecoverOversizedAuthCookies(names)) {
+      clearSupabaseAuthTokenCookiesInBrowser();
+    }
+  }, [authRecovery]);
 
   useEffect(() => {
     if (loading) return;
@@ -89,6 +105,11 @@ export function LoginScreen() {
           <p className="mt-4 text-sm font-medium leading-relaxed text-emerald-100/65">
             Encrypted session cookie, bank-grade transport, and local-first dashboards after authentication.
           </p>
+          {authRecovery ? (
+            <p role="status" className="mt-4 text-sm font-semibold text-amber-200/90">
+              Your previous session cookies were too large or corrupted and were cleared. Sign in again to continue.
+            </p>
+          ) : null}
 
           <form ref={formRef} className="mt-8 space-y-4" onSubmit={onSubmit} aria-busy={busy}>
             <label className="block">
