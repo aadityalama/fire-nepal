@@ -16,7 +16,7 @@ export async function uploadProfileAvatar(input: File | string): Promise<string>
     file = input;
   }
   if (!file) {
-    throw new Error("Could not read the profile photo. Try a smaller JPG, PNG, or WEBP (max 5MB).");
+    throw new Error("Could not read the profile photo. Use an optimized JPG, PNG, or WEBP (input max 5MB).");
   }
 
   const body = new FormData();

@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
 import {
-  mimeToExt,
-  PROFILE_AVATAR_ALLOWED_MIME_SET,
   PROFILE_AVATAR_BUCKET,
-  PROFILE_AVATAR_MAX_BYTES,
+  PROFILE_AVATAR_OUTPUT_MIME,
   profileAvatarObjectPath,
 } from "@/lib/profile-avatar";
+import { validateAndOptimizeProfileAvatarUpload } from "@/lib/profile-avatar-optimize-server";
 import { getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import { ensureProfileAvatarsBucket } from "@/lib/supabase/ensure-profile-avatars-bucket";
@@ -35,11 +34,11 @@ export async function POST(req: Request) {
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "file is required." }, { status: 400 });
   }
-  if (!PROFILE_AVATAR_ALLOWED_MIME_SET.has(file.type)) {
-    return NextResponse.json({ error: "Use JPG, PNG, or WEBP." }, { status: 400 });
-  }
-  if (file.size <= 0 || file.size > PROFILE_AVATAR_MAX_BYTES) {
-    return NextResponse.json({ error: "Max file size is 5MB." }, { status: 400 });
+
+  const raw = Buffer.from(await file.arrayBuffer());
+  const validated = await validateAndOptimizeProfileAvatarUpload(raw, file.type || "");
+  if (!validated.ok) {
+    return NextResponse.json({ error: validated.error }, { status: validated.status });
   }
 
   const ensured = await ensureProfileAvatarsBucket();
@@ -52,12 +51,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Service role is not configured." }, { status: 503 });
   }
 
-  const ext = mimeToExt(file.type);
-  const path = profileAvatarObjectPath(user.id, ext);
-  const bytes = Buffer.from(await file.arrayBuffer());
-
-  const { error: uploadErr } = await admin.storage.from(PROFILE_AVATAR_BUCKET).upload(path, bytes, {
-    contentType: file.type,
+  // Always store optimized WebP under a stable object key.
+  const path = profileAvatarObjectPath(user.id, "webp");
+  const { error: uploadErr } = await admin.storage.from(PROFILE_AVATAR_BUCKET).upload(path, validated.avatar.bytes, {
+    contentType: PROFILE_AVATAR_OUTPUT_MIME,
     upsert: true,
   });
   if (uploadErr) {
@@ -78,5 +75,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: profileErr.message }, { status: 500 });
   }
 
-  return NextResponse.json({ avatar_url: publicUrl });
+  return NextResponse.json({
+    avatar_url: publicUrl,
+    bytes: validated.avatar.size,
+    width: validated.avatar.width,
+    height: validated.avatar.height,
+  });
 }

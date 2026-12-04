@@ -106,3 +106,18 @@ test("pre-persist evaluateAuthCookieWrite rejects oversized payloads", () => {
   assert.equal(fat.ok, false);
   if (!fat.ok) assert.equal(fat.reason, "header_bytes");
 });
+
+test("avatar optimization constants stay aligned with Storage policy", async () => {
+  const {
+    PROFILE_AVATAR_MAX_BYTES,
+    PROFILE_AVATAR_MAX_EDGE_PX,
+    PROFILE_AVATAR_OPTIMIZED_MAX_BYTES,
+    PROFILE_AVATAR_OUTPUT_MIME,
+    PROFILE_AVATAR_PENDING_MAX_CHARS,
+  } = await import("../src/lib/profile-avatar.ts");
+  assert.equal(PROFILE_AVATAR_MAX_BYTES, 5 * 1024 * 1024);
+  assert.equal(PROFILE_AVATAR_MAX_EDGE_PX, 512);
+  assert.equal(PROFILE_AVATAR_OPTIMIZED_MAX_BYTES, 200 * 1024);
+  assert.equal(PROFILE_AVATAR_OUTPUT_MIME, "image/webp");
+  assert.ok(PROFILE_AVATAR_PENDING_MAX_CHARS <= 500_000);
+});

@@ -497,7 +497,13 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
         const sb = getSupabaseBrowserClient();
         const origin = typeof window !== "undefined" ? window.location.origin : "";
         // Never put Base64 / data URLs into auth metadata (cookie overflow risk).
-        savePendingSignupAvatar(opts.avatarUrl ?? null);
+        // Pending photo is optimized WebP in sessionStorage only — never cookies / JWT.
+        // Quota failures must not block account creation.
+        const pendingSave = savePendingSignupAvatar(opts.avatarUrl ?? null);
+        if (!pendingSave.ok) {
+          console.warn("[auth] pending signup avatar not stored", pendingSave.error);
+          clearPendingSignupAvatar();
+        }
         const { data, error } = await sb.auth.signUp({
           email: trimmed,
           password,

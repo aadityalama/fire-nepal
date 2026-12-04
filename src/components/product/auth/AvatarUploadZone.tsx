@@ -1,6 +1,6 @@
 "use client";
 
-import { ImagePlus, PencilLine, Upload } from "lucide-react";
+import { ImagePlus, Loader2, PencilLine, Upload } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -10,10 +10,11 @@ import {
   type DragEvent,
   type RefObject,
 } from "react";
+import { PROFILE_AVATAR_MAX_BYTES } from "@/lib/profile-avatar";
+import { AvatarOptimizeError, optimizeProfileAvatarFile } from "@/lib/profile-avatar-optimize-client";
 import { PROFILE_AVATAR_FRAME_CLASS, PROFILE_AVATAR_IMG_CLASS } from "@/lib/profile-avatar-ui";
 
 const ACCEPT = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
-const MAX_BYTES = 5 * 1024 * 1024;
 
 type AvatarUploadZoneProps = {
   value: string | null;
@@ -21,7 +22,13 @@ type AvatarUploadZoneProps = {
   disabled?: boolean;
   /** Inline row for dashboard profile; default is large signup-style drop zone */
   variant?: "default" | "compact";
+  /** Optional hook for parent UIs (e.g. disable Save while optimizing). */
+  onProcessingChange?: (processing: boolean) => void;
 };
+
+function formatKb(bytes: number): string {
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 function useClickOutsideWhenOpen(open: boolean, rootRef: RefObject<HTMLElement | null>, onClose: () => void) {
   useEffect(() => {
@@ -41,14 +48,23 @@ function useClickOutsideWhenOpen(open: boolean, rootRef: RefObject<HTMLElement |
   }, [open, rootRef, onClose]);
 }
 
-export function AvatarUploadZone({ value, onChange, disabled, variant = "default" }: AvatarUploadZoneProps) {
+export function AvatarUploadZone({
+  value,
+  onChange,
+  disabled,
+  variant = "default",
+  onProcessingChange,
+}: AvatarUploadZoneProps) {
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
   const [mobileOverlayOpen, setMobileOverlayOpen] = useState(false);
   const [desktopOverlayOpen, setDesktopOverlayOpen] = useState(false);
+  const processGen = useRef(0);
 
   const overlayDismissOpen = mobileOverlayOpen || desktopOverlayOpen;
   const closeOverlays = useCallback(() => {
@@ -64,50 +80,79 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
     }
   }, [value]);
 
+  useEffect(() => {
+    onProcessingChange?.(processing);
+  }, [processing, onProcessingChange]);
+
+  const setBusy = useCallback((next: boolean) => {
+    setProcessing(next);
+  }, []);
+
   const processFile = useCallback(
     (file: File | undefined) => {
+      if (!file || disabled || processing) return;
       setError(null);
-      if (!file) return;
+      setStatus(null);
+
       const okType = ["image/jpeg", "image/png", "image/webp"].includes(file.type);
       if (!okType) {
         setError("Use JPG, PNG, or WEBP.");
         return;
       }
-      if (file.size > MAX_BYTES) {
+      if (file.size > PROFILE_AVATAR_MAX_BYTES) {
         setError("Max file size is 5MB.");
         return;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const r = reader.result;
-        if (typeof r === "string") {
-          onChange(r);
+
+      const gen = ++processGen.current;
+      setBusy(true);
+      setStatus("Optimizing photo…");
+
+      void (async () => {
+        try {
+          const optimized = await optimizeProfileAvatarFile(file);
+          if (gen !== processGen.current) return;
+          onChange(optimized.dataUrl);
+          setStatus(`Optimized · ${formatKb(optimized.bytes)} · ${optimized.width}×${optimized.height}`);
           setMobileOverlayOpen(false);
           setDesktopOverlayOpen(false);
+        } catch (e) {
+          if (gen !== processGen.current) return;
+          const message =
+            e instanceof AvatarOptimizeError
+              ? e.message
+              : e instanceof Error
+                ? e.message
+                : "Could not process this photo.";
+          setError(message);
+          setStatus(null);
+        } finally {
+          if (gen === processGen.current) setBusy(false);
         }
-      };
-      reader.readAsDataURL(file);
+      })();
     },
-    [onChange],
+    [disabled, onChange, processing, setBusy],
   );
 
   const onDrop = useCallback(
     (e: DragEvent) => {
       e.preventDefault();
       setDragOver(false);
-      if (disabled) return;
+      if (disabled || processing) return;
       const f = e.dataTransfer.files?.[0];
       processFile(f);
     },
-    [disabled, processFile],
+    [disabled, processFile, processing],
   );
 
   const openPicker = useCallback(() => {
-    if (disabled) return;
+    if (disabled || processing) return;
     setMobileOverlayOpen(false);
     setDesktopOverlayOpen(false);
     inputRef.current?.click();
-  }, [disabled]);
+  }, [disabled, processing]);
+
+  const busyOrDisabled = Boolean(disabled || processing);
 
   const imgClass =
     variant === "compact"
@@ -130,13 +175,24 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
       : "",
   ].join(" ");
 
+  const processingBadge = processing ? (
+    <p
+      role="status"
+      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200/80"
+    >
+      <Loader2 size={12} className="animate-spin" aria-hidden />
+      Optimizing photo…
+    </p>
+  ) : null;
+
   const filledPhotoBlock = value ? (
     <div ref={rootRef} className={variant === "compact" ? "inline-flex shrink-0" : "flex justify-center"}>
       <div
         role="button"
         tabIndex={0}
+        aria-busy={processing || undefined}
         onKeyDown={(e) => {
-          if (disabled) return;
+          if (busyOrDisabled) return;
           if (e.key === "Enter") {
             e.preventDefault();
             if (window.matchMedia("(max-width: 767px)").matches) {
@@ -157,12 +213,12 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          if (!disabled) setDragOver(true);
+          if (!busyOrDisabled) setDragOver(true);
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
         onClick={(e) => {
-          if (disabled) return;
+          if (busyOrDisabled) return;
           if (e.target instanceof HTMLElement && e.target.closest("[data-overlay-action]")) return;
           if (window.matchMedia("(min-width: 768px)").matches) {
             setDesktopOverlayOpen((o) => !o);
@@ -173,7 +229,7 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
         }}
         className={`group relative cursor-pointer outline-none ring-emerald-400/40 focus-visible:ring-2 ${frameClass} ${
           dragOver ? "ring-emerald-400/55 shadow-[0_0_36px_rgba(16,185,129,0.28)]" : ""
-        } ${disabled ? "pointer-events-none opacity-50" : ""}`}
+        } ${busyOrDisabled ? "pointer-events-none opacity-50" : ""}`}
       >
         <input
           ref={inputRef}
@@ -181,14 +237,19 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
           type="file"
           accept={ACCEPT}
           className="sr-only"
-          disabled={disabled}
+          disabled={busyOrDisabled}
           onChange={(e) => {
             processFile(e.target.files?.[0]);
             e.target.value = "";
           }}
         />
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={value} alt="Profile photo" className={imgClass} />
+        <img src={value} alt="Profile photo preview" className={imgClass} />
+        {processing ? (
+          <div className="absolute inset-0 z-20 grid place-items-center bg-emerald-950/60 backdrop-blur-[4px]">
+            <Loader2 className="h-6 w-6 animate-spin text-emerald-200" aria-hidden />
+          </div>
+        ) : null}
         <div className={overlayClass}>
           <button
             type="button"
@@ -208,6 +269,8 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
             onClick={(e) => {
               e.stopPropagation();
               onChange(null);
+              setStatus(null);
+              setError(null);
               closeOverlays();
             }}
             className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-200"
@@ -225,12 +288,14 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
           dragOver
             ? "border-emerald-400/70 bg-emerald-500/10 shadow-[0_0_28px_rgba(16,185,129,0.12)]"
             : "border-white/12 bg-black/30 hover:border-emerald-400/35 hover:bg-emerald-500/[0.06]"
-        } ${disabled ? "pointer-events-none opacity-50" : ""}`
+        } ${busyOrDisabled ? "pointer-events-none opacity-50" : ""}`
       : `relative flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed px-4 py-8 transition motion-safe:duration-300 ${
           dragOver
             ? "border-emerald-400/70 bg-emerald-500/10 shadow-[0_0_40px_rgba(16,185,129,0.15)]"
             : "border-white/12 bg-black/25 hover:border-emerald-400/35 hover:bg-emerald-500/[0.06]"
-        } ${disabled ? "pointer-events-none opacity-50" : ""}`;
+        } ${busyOrDisabled ? "pointer-events-none opacity-50" : ""}`;
+
+  const hint = "JPG, PNG, WEBP · max 5MB · auto-optimized to WebP ≤200KB";
 
   if (value) {
     return (
@@ -245,7 +310,15 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
           </span>
         )}
         {filledPhotoBlock}
-        {error ? <p className="text-xs font-semibold text-amber-200/90">{error}</p> : null}
+        {processingBadge}
+        {status && !processing ? (
+          <p className="text-[11px] font-medium text-emerald-200/55">{status}</p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-xs font-semibold text-amber-200/90">
+            {error}
+          </p>
+        ) : null}
       </div>
     );
   }
@@ -264,8 +337,9 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
       <div
         role="button"
         tabIndex={0}
+        aria-busy={processing || undefined}
         onKeyDown={(e) => {
-          if (disabled) return;
+          if (busyOrDisabled) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             inputRef.current?.click();
@@ -273,11 +347,11 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          if (!disabled) setDragOver(true);
+          if (!busyOrDisabled) setDragOver(true);
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
-        onClick={() => !disabled && inputRef.current?.click()}
+        onClick={() => !busyOrDisabled && inputRef.current?.click()}
         className={zoneClass}
       >
         <input
@@ -286,7 +360,7 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
           type="file"
           accept={ACCEPT}
           className="sr-only"
-          disabled={disabled}
+          disabled={busyOrDisabled}
           onChange={(e) => {
             processFile(e.target.files?.[0]);
             e.target.value = "";
@@ -296,23 +370,29 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
           <div
             className={`${PROFILE_AVATAR_FRAME_CLASS} grid place-items-center bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/25`}
           >
-            <ImagePlus size={24} strokeWidth={1.75} />
+            {processing ? <Loader2 size={24} className="animate-spin" /> : <ImagePlus size={24} strokeWidth={1.75} />}
           </div>
         ) : (
           <>
             <div className="grid h-14 w-14 place-items-center rounded-2xl bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/25">
-              <ImagePlus size={28} strokeWidth={1.75} />
+              {processing ? <Loader2 size={28} className="animate-spin" /> : <ImagePlus size={28} strokeWidth={1.75} />}
             </div>
             <p className="text-center text-sm font-semibold text-emerald-100/80">
-              Drag & drop or <span className="text-emerald-300">browse</span>
+              {processing ? "Optimizing…" : (
+                <>
+                  Drag & drop or <span className="text-emerald-300">browse</span>
+                </>
+              )}
             </p>
-            <p className="text-center text-[11px] font-medium text-zinc-500">JPG, PNG, WEBP · max 5MB</p>
+            <p className="text-center text-[11px] font-medium text-zinc-500">{hint}</p>
           </>
         )}
         {variant === "compact" ? (
           <div className="min-w-0 flex-1 text-left">
-            <p className="text-xs font-semibold text-emerald-100/90">Tap or drop to add</p>
-            <p className="mt-0.5 text-[10px] font-medium text-zinc-500">JPG, PNG, WEBP · max 5MB</p>
+            <p className="text-xs font-semibold text-emerald-100/90">
+              {processing ? "Optimizing photo…" : "Tap or drop to add"}
+            </p>
+            <p className="mt-0.5 text-[10px] font-medium text-zinc-500">{hint}</p>
           </div>
         ) : null}
         <span
@@ -324,7 +404,11 @@ export function AvatarUploadZone({ value, onChange, disabled, variant = "default
           Upload
         </span>
       </div>
-      {error ? <p className="text-xs font-semibold text-amber-200/90">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-xs font-semibold text-amber-200/90">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
