@@ -1,17 +1,22 @@
 import { createBrowserClient } from "@supabase/ssr";
+import { parse, serialize } from "cookie";
 import type { Database } from "@/types/supabase-database";
+import {
+  evaluateAuthCookieWrite,
+  isSupabaseAuthTokenCookieName,
+  markAuthCookieWriteRejected,
+  type AuthCookiePair,
+} from "@/lib/supabase/auth-cookie-recovery";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
 let browserClient: ReturnType<typeof createBrowserClient<Database>> | null = null;
 let authShouldPersist = true;
+let clientPersistMode: boolean | null = null;
 
 const AUTH_PERSISTENCE_KEY = "fire-nepal-supabase-remember-me";
 
-type BrowserAuthStorage = {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem: (key: string) => void;
-};
+/** Align with legacy remember-me window (30 days). SSR default is 400d when Remember Me is on. */
+const REMEMBER_ME_MAX_AGE_SEC = 60 * 60 * 24 * 30;
 
 function resolvePersistentPreference(): boolean {
   if (typeof window === "undefined") return true;
@@ -21,32 +26,6 @@ function resolvePersistentPreference(): boolean {
   const session = window.sessionStorage.getItem(AUTH_PERSISTENCE_KEY);
   if (session === "false") return false;
   return true;
-}
-
-function selectedStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  return authShouldPersist ? window.localStorage : window.sessionStorage;
-}
-
-function createAuthStorage(): BrowserAuthStorage {
-  return {
-    getItem(key) {
-      if (typeof window === "undefined") return null;
-      return window.localStorage.getItem(key) ?? window.sessionStorage.getItem(key);
-    },
-    setItem(key, value) {
-      const target = selectedStorage();
-      if (!target || typeof window === "undefined") return;
-      const other = authShouldPersist ? window.sessionStorage : window.localStorage;
-      target.setItem(key, value);
-      other.removeItem(key);
-    },
-    removeItem(key) {
-      if (typeof window === "undefined") return;
-      window.localStorage.removeItem(key);
-      window.sessionStorage.removeItem(key);
-    },
-  };
 }
 
 export function setSupabaseAuthRememberMe(rememberMe: boolean): void {
@@ -63,6 +42,11 @@ export function setSupabaseAuthRememberMe(rememberMe: boolean): void {
   } catch {
     /* storage can be unavailable in private browsing */
   }
+  // Recreate client so the next login writes cookies with the chosen lifetime.
+  if (clientPersistMode !== null && clientPersistMode !== rememberMe) {
+    browserClient = null;
+    clientPersistMode = null;
+  }
 }
 
 export function getSupabaseAuthRememberMe(): boolean {
@@ -70,19 +54,75 @@ export function getSupabaseAuthRememberMe(): boolean {
   return authShouldPersist;
 }
 
+function readAllBrowserCookies(): AuthCookiePair[] {
+  if (typeof document === "undefined") return [];
+  const parsed = parse(document.cookie);
+  return Object.keys(parsed).map((name) => ({ name, value: parsed[name] ?? "" }));
+}
+
+function clearAuthTokenCookiesViaDocument(existing: AuthCookiePair[]): void {
+  for (const { name } of existing) {
+    if (!isSupabaseAuthTokenCookieName(name)) continue;
+    document.cookie = serialize(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+  }
+}
+
+function createRememberMeAwareCookies() {
+  return {
+    getAll() {
+      return readAllBrowserCookies();
+    },
+    setAll(cookiesToSet: { name: string; value: string; options?: Record<string, unknown> }[]) {
+      if (typeof document === "undefined") return;
+      const existing = readAllBrowserCookies();
+      const decision = evaluateAuthCookieWrite(existing, cookiesToSet);
+      if (!decision.ok) {
+        // Fail closed BEFORE persisting: never write an oversized auth Cookie header.
+        markAuthCookieWriteRejected();
+        console.error("[auth] refused oversized auth cookie write", {
+          reason: decision.reason,
+          authCookieCount: decision.authCookieCount,
+          approxHeaderBytes: decision.approxHeaderBytes,
+        });
+        clearAuthTokenCookiesViaDocument(existing);
+        for (const { name, value } of cookiesToSet) {
+          if (!isSupabaseAuthTokenCookieName(name)) continue;
+          if (!value) continue;
+          document.cookie = serialize(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+        }
+        return;
+      }
+      for (const { name, value, options } of cookiesToSet) {
+        const next: Record<string, unknown> = { ...(options ?? {}) };
+        const clearing = !value || next.maxAge === 0;
+        if (!clearing) {
+          if (authShouldPersist) {
+            next.maxAge = typeof next.maxAge === "number" ? next.maxAge : REMEMBER_ME_MAX_AGE_SEC;
+          } else {
+            // Session cookie: drop maxAge so the browser discards it on exit.
+            delete next.maxAge;
+          }
+        }
+        document.cookie = serialize(name, value, next as Parameters<typeof serialize>[2]);
+      }
+    },
+  };
+}
+
 /** Singleton browser client (Auth + Realtime + Postgres). */
 export function getSupabaseBrowserClient() {
   if (!isSupabaseConfigured()) {
     throw new Error("Supabase is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY).");
   }
+  authShouldPersist = resolvePersistentPreference();
   if (!browserClient) {
-    authShouldPersist = resolvePersistentPreference();
+    clientPersistMode = authShouldPersist;
     browserClient = createBrowserClient<Database>(getSupabaseUrl(), getSupabaseAnonKey(), {
+      cookies: createRememberMeAwareCookies(),
       auth: {
         autoRefreshToken: true,
         detectSessionInUrl: true,
         persistSession: true,
-        storage: createAuthStorage(),
       },
     });
   }

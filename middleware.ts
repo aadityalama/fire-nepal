@@ -38,12 +38,21 @@ export async function middleware(request: NextRequest) {
   if (legacyRedirect) return legacyRedirect;
 
   if (isSupabaseConfigured()) {
-    const { response, user } = await updateSupabaseSession(request);
-    if (isProtectedPath(pathname) && !user) {
+    const { response, user, recoveredOversizedCookies } = await updateSupabaseSession(request);
+    if (recoveredOversizedCookies || (isProtectedPath(pathname) && !user)) {
       const url = request.nextUrl.clone();
       url.pathname = "/login";
-      url.searchParams.set("next", `${pathname}${request.nextUrl.search}`);
-      return NextResponse.redirect(url);
+      if (recoveredOversizedCookies) {
+        url.searchParams.set("auth_recovery", "1");
+      } else {
+        url.searchParams.set("next", `${pathname}${request.nextUrl.search}`);
+      }
+      const redirect = NextResponse.redirect(url);
+      // Preserve Set-Cookie from session refresh / oversized-cookie clear.
+      response.cookies.getAll().forEach((cookie) => {
+        redirect.cookies.set(cookie);
+      });
+      return redirect;
     }
     return response;
   }

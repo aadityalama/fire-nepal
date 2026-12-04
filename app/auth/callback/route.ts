@@ -3,6 +3,10 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { Database } from "@/types/supabase-database";
 import { sanitizeInternalNextPath } from "@/lib/auth-redirect";
+import {
+  evaluateAuthCookieWrite,
+  isSupabaseAuthTokenCookieName,
+} from "@/lib/supabase/auth-cookie-recovery";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
 export async function GET(request: Request) {
@@ -25,6 +29,24 @@ export async function GET(request: Request) {
         return cookieStore.getAll();
       },
       setAll(cookiesToSet) {
+        const existing = cookieStore.getAll().map((c) => ({ name: c.name, value: c.value }));
+        const decision = evaluateAuthCookieWrite(existing, cookiesToSet);
+        if (!decision.ok) {
+          console.error("[auth] callback refused oversized auth cookie write", {
+            reason: decision.reason,
+            authCookieCount: decision.authCookieCount,
+            approxHeaderBytes: decision.approxHeaderBytes,
+          });
+          for (const { name } of existing) {
+            if (!isSupabaseAuthTokenCookieName(name)) continue;
+            cookieStore.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+          }
+          for (const { name } of cookiesToSet) {
+            if (!isSupabaseAuthTokenCookieName(name)) continue;
+            cookieStore.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+          }
+          return;
+        }
         cookiesToSet.forEach(({ name, value, options }) => {
           cookieStore.set(name, value, options);
         });
