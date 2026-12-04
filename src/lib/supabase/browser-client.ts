@@ -1,6 +1,12 @@
 import { createBrowserClient } from "@supabase/ssr";
 import { parse, serialize } from "cookie";
 import type { Database } from "@/types/supabase-database";
+import {
+  evaluateAuthCookieWrite,
+  isSupabaseAuthTokenCookieName,
+  markAuthCookieWriteRejected,
+  type AuthCookiePair,
+} from "@/lib/supabase/auth-cookie-recovery";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
 let browserClient: ReturnType<typeof createBrowserClient<Database>> | null = null;
@@ -48,15 +54,44 @@ export function getSupabaseAuthRememberMe(): boolean {
   return authShouldPersist;
 }
 
+function readAllBrowserCookies(): AuthCookiePair[] {
+  if (typeof document === "undefined") return [];
+  const parsed = parse(document.cookie);
+  return Object.keys(parsed).map((name) => ({ name, value: parsed[name] ?? "" }));
+}
+
+function clearAuthTokenCookiesViaDocument(existing: AuthCookiePair[]): void {
+  for (const { name } of existing) {
+    if (!isSupabaseAuthTokenCookieName(name)) continue;
+    document.cookie = serialize(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+  }
+}
+
 function createRememberMeAwareCookies() {
   return {
     getAll() {
-      if (typeof document === "undefined") return [];
-      const parsed = parse(document.cookie);
-      return Object.keys(parsed).map((name) => ({ name, value: parsed[name] ?? "" }));
+      return readAllBrowserCookies();
     },
     setAll(cookiesToSet: { name: string; value: string; options?: Record<string, unknown> }[]) {
       if (typeof document === "undefined") return;
+      const existing = readAllBrowserCookies();
+      const decision = evaluateAuthCookieWrite(existing, cookiesToSet);
+      if (!decision.ok) {
+        // Fail closed BEFORE persisting: never write an oversized auth Cookie header.
+        markAuthCookieWriteRejected();
+        console.error("[auth] refused oversized auth cookie write", {
+          reason: decision.reason,
+          authCookieCount: decision.authCookieCount,
+          approxHeaderBytes: decision.approxHeaderBytes,
+        });
+        clearAuthTokenCookiesViaDocument(existing);
+        for (const { name, value } of cookiesToSet) {
+          if (!isSupabaseAuthTokenCookieName(name)) continue;
+          if (!value) continue;
+          document.cookie = serialize(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+        }
+        return;
+      }
       for (const { name, value, options } of cookiesToSet) {
         const next: Record<string, unknown> = { ...(options ?? {}) };
         const clearing = !value || next.maxAge === 0;

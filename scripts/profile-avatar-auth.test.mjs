@@ -14,7 +14,9 @@ import {
 } from "../src/lib/profile-avatar.ts";
 import {
   AUTH_COOKIE_CHUNK_WARN_THRESHOLD,
+  AUTH_COOKIE_HEADER_BYTE_LIMIT,
   countSupabaseAuthTokenCookies,
+  evaluateAuthCookieWrite,
   isSupabaseAuthTokenCookieName,
   listSupabaseAuthTokenCookieNames,
   shouldRecoverOversizedAuthCookies,
@@ -61,4 +63,24 @@ test("sanitizeInternalNextPath still blocks auth loops", () => {
   assert.equal(sanitizeInternalNextPath("/login"), "/hub");
   assert.equal(sanitizeInternalNextPath("/smart-reminders"), "/smart-reminders");
   assert.equal(sanitizeInternalNextPath("//evil.com"), "/hub");
+});
+
+test("pre-persist evaluateAuthCookieWrite rejects oversized payloads", () => {
+  const incoming = Array.from({ length: AUTH_COOKIE_CHUNK_WARN_THRESHOLD + 1 }, (_, i) => ({
+    name: i === 0 ? "sb-projid1-auth-token" : `sb-projid1-auth-token.${i}`,
+    value: "x".repeat(100),
+  }));
+  const decision = evaluateAuthCookieWrite([], incoming);
+  assert.equal(decision.ok, false);
+  if (!decision.ok) assert.equal(decision.reason, "chunk_count");
+
+  const ok = evaluateAuthCookieWrite([], [{ name: "sb-projid1-auth-token", value: "ok" }]);
+  assert.equal(ok.ok, true);
+
+  const fat = evaluateAuthCookieWrite(
+    [],
+    [{ name: "sb-projid1-auth-token", value: "y".repeat(AUTH_COOKIE_HEADER_BYTE_LIMIT + 100) }],
+  );
+  assert.equal(fat.ok, false);
+  if (!fat.ok) assert.equal(fat.reason, "header_bytes");
 });

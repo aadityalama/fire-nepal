@@ -4,6 +4,8 @@ import { NextResponse } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase-database";
 import {
+  evaluateAuthCookieWrite,
+  isSupabaseAuthTokenCookieName,
   listSupabaseAuthTokenCookieNames,
   shouldRecoverOversizedAuthCookies,
 } from "@/lib/supabase/auth-cookie-recovery";
@@ -46,6 +48,24 @@ export async function updateSupabaseSession(request: NextRequest): Promise<{
         return request.cookies.getAll();
       },
       setAll(cookiesToSet) {
+        const existing = request.cookies.getAll().map((c) => ({ name: c.name, value: c.value }));
+        const decision = evaluateAuthCookieWrite(existing, cookiesToSet);
+        if (!decision.ok) {
+          // Fail closed before Set-Cookie: refuse oversized auth payloads.
+          console.error("[auth] middleware refused oversized auth cookie write", {
+            reason: decision.reason,
+            authCookieCount: decision.authCookieCount,
+            approxHeaderBytes: decision.approxHeaderBytes,
+          });
+          supabaseResponse = NextResponse.next({ request });
+          clearAuthTokenCookies(supabaseResponse, request);
+          for (const { name } of cookiesToSet) {
+            if (!isSupabaseAuthTokenCookieName(name)) continue;
+            request.cookies.set(name, "");
+            supabaseResponse.cookies.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+          }
+          return;
+        }
         cookiesToSet.forEach(({ name, value }) => {
           request.cookies.set(name, value);
         });

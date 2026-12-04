@@ -18,6 +18,7 @@ import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
 import { getPublicSiteOrigin } from "@/lib/public-site-url";
 import {
   clearSupabaseAuthTokenCookiesInBrowser,
+  consumeAuthCookieWriteRejection,
   shouldRecoverOversizedAuthCookies,
 } from "@/lib/supabase/auth-cookie-recovery";
 import {
@@ -374,6 +375,22 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           if (!authUser || !session) {
             console.error("[auth] Authentication error", "Supabase did not create a session.");
             return { ok: false, error: "Sign-in succeeded but no session was created. Please try again." };
+          }
+          if (consumeAuthCookieWriteRejection()) {
+            console.error("[auth] Authentication error", "oversized auth cookie write refused");
+            clearSupabaseAuthTokenCookiesInBrowser();
+            clearProductAuthSession();
+            setUser(null);
+            try {
+              await sb.auth.signOut({ scope: "local" });
+            } catch {
+              /* ignore */
+            }
+            return {
+              ok: false,
+              error:
+                "Sign-in was blocked because the authentication session is too large for browser cookies. Clear website data for firenepal.com, ensure the account profile photo is not stored in auth metadata, then try again.",
+            };
           }
           console.log("[auth] Session created", { userId: authUser.id, expiresAt: session.expires_at ?? null });
           const pu = mapSupabaseUser(authUser);
