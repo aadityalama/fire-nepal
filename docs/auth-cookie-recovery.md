@@ -4,13 +4,14 @@
 
 | Probe | Result |
 |-------|--------|
-| Unauthenticated `https://www.firenepal.com/` | HTTP **200** |
+| Unauthenticated `https://www.firenepal.com/` (clean client / no victim cookies) | HTTP **200** |
 | Same account after login → `/hub` (MacBook Chrome) | HTTP **494 REQUEST_HEADER_TOO_LARGE** (`icn1::wdv2z-1796381518687-f88a3a23f149`) |
+| Same affected session on iPhone Chrome → `https://www.firenepal.com/` | **ERR_INVALID_URL** (“This site can’t be reached”) — photo evidence attached to the incident thread |
 | Same account on iPhone Safari | Load failed / ERR_INVALID_URL |
 
-Vercel message: *“The browser sent more header data than this site accepts.”*
+Vercel message (desktop): *“The browser sent more header data than this site accepts.”*
 
-This is an **oversized Cookie / request-header** failure, not DNS and not Safari-only.
+This is an **oversized Cookie / request-header** failure, not DNS and not Safari-only. On the affected iPhone the homepage itself fails because the browser attaches the oversized cookies to **every** `firenepal.com` request — a clean probe without those cookies still gets HTTP 200.
 
 ## Why oversized headers persist after avatar metadata was reduced (~964 KB → ~152 B)
 
