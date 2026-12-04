@@ -5,6 +5,7 @@ import {
   evaluateAuthCookieWrite,
   isSupabaseAuthTokenCookieName,
   markAuthCookieWriteRejected,
+  shouldClearAuthCookiesOnWriteRefusal,
   type AuthCookiePair,
 } from "@/lib/supabase/auth-cookie-recovery";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
@@ -77,18 +78,23 @@ function createRememberMeAwareCookies() {
       const existing = readAllBrowserCookies();
       const decision = evaluateAuthCookieWrite(existing, cookiesToSet);
       if (!decision.ok) {
-        // Fail closed BEFORE persisting: never write an oversized auth Cookie header.
+        // Never persist an oversized auth Cookie header. Only wipe existing
+        // cookies when they already exceed the recovery threshold — otherwise
+        // keep the working session so middleware-protected pages (e.g. My Profile)
+        // still see cookies while in-memory auth remains.
         markAuthCookieWriteRejected();
         console.error("[auth] refused oversized auth cookie write", {
           reason: decision.reason,
           authCookieCount: decision.authCookieCount,
           approxHeaderBytes: decision.approxHeaderBytes,
         });
-        clearAuthTokenCookiesViaDocument(existing);
-        for (const { name, value } of cookiesToSet) {
-          if (!isSupabaseAuthTokenCookieName(name)) continue;
-          if (!value) continue;
-          document.cookie = serialize(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+        if (shouldClearAuthCookiesOnWriteRefusal(existing)) {
+          clearAuthTokenCookiesViaDocument(existing);
+          for (const { name, value } of cookiesToSet) {
+            if (!isSupabaseAuthTokenCookieName(name)) continue;
+            if (!value) continue;
+            document.cookie = serialize(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+          }
         }
         return;
       }

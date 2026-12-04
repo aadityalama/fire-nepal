@@ -100,6 +100,22 @@ export function evaluateAuthCookieWrite(
   return { ok: true, authCookieCount, approxHeaderBytes };
 }
 
+/**
+ * When a proposed auth-cookie write is refused, decide whether to wipe existing
+ * auth-token cookies.
+ *
+ * Wipe only when the *existing* request already exceeds the chunk recovery
+ * threshold (corrupt / CDN-risk cookies). Otherwise preserve the current
+ * session cookies and skip only the oversized incoming write.
+ *
+ * Clearing a still-valid session here caused My Profile (/dashboard/*) to lose
+ * middleware auth while in-memory client auth (and non-middleware tools) kept
+ * working — redirect to /login and a LoginScreen spinner loop on retry.
+ */
+export function shouldClearAuthCookiesOnWriteRefusal(existing: AuthCookiePair[]): boolean {
+  return shouldRecoverOversizedAuthCookies(existing.map((c) => c.name));
+}
+
 /** Clear only Supabase auth-token cookies in the browser. Does not touch other app data. */
 export function clearSupabaseAuthTokenCookiesInBrowser(): number {
   if (typeof document === "undefined") return 0;

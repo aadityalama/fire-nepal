@@ -37,7 +37,7 @@
     "test:reminder-email": "npx tsx --test scripts/reminder-email-lifecycle.test.mjs",
     "verify:production-reminder-emails": "node scripts/verify-production-reminder-emails.mjs",
     "db:apply:reminder-email-lifecycle": "node scripts/apply-scheduled-reminders-email-lifecycle.mjs",
-    "test:auth-login-performance": "node --test scripts/auth-login-performance.test.mjs scripts/auth-avatar-cookie-regression.test.mjs && npx tsx --test scripts/profile-avatar-auth.test.mjs",
+    "test:auth-login-performance": "node --test scripts/auth-login-performance.test.mjs scripts/auth-avatar-cookie-regression.test.mjs scripts/profile-auth-regression.test.mjs && npx tsx --test scripts/profile-avatar-auth.test.mjs",
     "test:security": "node --test scripts/security/*.test.mjs",
     "test:persistence": "node --test scripts/persistence-policy-regression.test.mjs scripts/budget-delete-flow.test.mjs scripts/group-member-delete-flow.test.mjs",
     "test:membership-sync": "node --test scripts/membership-sync-architecture.test.mjs",

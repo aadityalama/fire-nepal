@@ -94,7 +94,15 @@ export async function getCurrentUserProfile(
   client: Client,
   userId: string,
 ): Promise<PremiumMemberProfileFields> {
-  const existing = await fetchUserProfile(client, userId);
+  // Do not reuse fetchUserProfile here: it collapses select errors to null, which
+  // previously triggered a conflicting insert and left My Profile on an endless
+  // "Loading profile..." state.
+  const { data: existing, error: selectError } = await client
+    .from("user_profiles")
+    .select("*")
+    .eq("id", userId)
+    .maybeSingle();
+  if (selectError) throw new Error(selectError.message);
   if (existing) return mapUserProfileToPremiumFields(existing);
 
   const { data, error } = await client

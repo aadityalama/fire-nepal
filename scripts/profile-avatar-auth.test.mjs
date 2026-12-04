@@ -21,7 +21,10 @@ import {
   listSupabaseAuthTokenCookieNames,
   shouldRecoverOversizedAuthCookies,
 } from "../src/lib/supabase/auth-cookie-recovery.ts";
-import { sanitizeInternalNextPath } from "../src/lib/auth-redirect.ts";
+import { isMiddlewareProtectedNextPath, sanitizeInternalNextPath } from "../src/lib/auth-redirect.ts";
+import {
+  shouldClearAuthCookiesOnWriteRefusal,
+} from "../src/lib/supabase/auth-cookie-recovery.ts";
 
 test("sanitizeAvatarForClientMirror strips data URLs", () => {
   assert.equal(sanitizeAvatarForClientMirror("data:image/png;base64,aaa"), null);
@@ -63,6 +66,25 @@ test("sanitizeInternalNextPath still blocks auth loops", () => {
   assert.equal(sanitizeInternalNextPath("/login"), "/hub");
   assert.equal(sanitizeInternalNextPath("/smart-reminders"), "/smart-reminders");
   assert.equal(sanitizeInternalNextPath("//evil.com"), "/hub");
+});
+
+test("isMiddlewareProtectedNextPath covers My Profile", () => {
+  assert.equal(isMiddlewareProtectedNextPath("/dashboard/profile"), true);
+  assert.equal(isMiddlewareProtectedNextPath("/dashboard/profile?edit=1"), true);
+  assert.equal(isMiddlewareProtectedNextPath("/cashflow-dashboard"), false);
+  assert.equal(isMiddlewareProtectedNextPath("/hub"), true);
+});
+
+test("shouldClearAuthCookiesOnWriteRefusal preserves small sessions", () => {
+  assert.equal(
+    shouldClearAuthCookiesOnWriteRefusal([{ name: "sb-abc123xyz-auth-token", value: "ok" }]),
+    false,
+  );
+  const oversized = Array.from({ length: AUTH_COOKIE_CHUNK_WARN_THRESHOLD + 1 }, (_, i) => ({
+    name: i === 0 ? "sb-abc123xyz-auth-token" : `sb-abc123xyz-auth-token.${i - 1}`,
+    value: "x",
+  }));
+  assert.equal(shouldClearAuthCookiesOnWriteRefusal(oversized), true);
 });
 
 test("pre-persist evaluateAuthCookieWrite rejects oversized payloads", () => {
