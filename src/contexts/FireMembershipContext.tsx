@@ -23,6 +23,8 @@ type FireMembershipContextValue = {
   record: FireMembershipRecord;
   /** Canonical SOT snapshot from user_profiles (plan display). */
   membership: CanonicalMembership;
+  /** True while a server entitlement fetch is in flight (hub can show skeletons). */
+  entitlementLoading: boolean;
   /** Anonymous / logged out → free + default record (not persisted). */
   refresh: () => void;
   /** @deprecated Demo tier mutation disabled when Supabase is configured — SOT is user_profiles. */
@@ -52,29 +54,37 @@ function recordFromCanonical(canonical: CanonicalMembership): FireMembershipReco
 }
 
 export function FireMembershipProvider({ children }: { children: ReactNode }) {
-  const { user } = useProductAuth();
+  const { user, loading: authLoading, authReady } = useProductAuth();
   const [membership, setMembership] = useState<CanonicalMembership>(() => emptyMembership());
   const [pendingMembershipRequestState, setPendingMembershipRequestState] = useState<PendingMembershipRequest | null>(
     null,
   );
   const [tick, setTick] = useState(0);
+  const [entitlementLoading, setEntitlementLoading] = useState(false);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
   const syncServerEntitlement = useCallback(async (): Promise<CanonicalMembership | null> => {
-    if (!user) {
-      setMembership(emptyMembership());
-      setPendingMembershipRequestState(null);
-      return emptyMembership();
+    if (!user || authLoading || !authReady) {
+      if (!user) {
+        setMembership(emptyMembership());
+        setPendingMembershipRequestState(null);
+        return emptyMembership();
+      }
+      // Auth still bootstrapping — do not hit /api/membership/entitlement (avoids Unauthorized on /login).
+      return null;
     }
     if (!isSupabaseConfigured()) {
       const local = emptyMembership(user.id);
       setMembership(local);
       return local;
     }
+    setEntitlementLoading(true);
     try {
       const r = await fetch("/api/membership/entitlement", { credentials: "include", cache: "no-store" });
       // Load failure → keep previous membership. Never invent Free.
+      // 401 means cookies are missing/expired — treat as soft miss, never surface as UI error.
+      if (r.status === 401) return null;
       if (!r.ok) return null;
       const j = (await r.json()) as {
         loaded?: boolean;
@@ -116,8 +126,10 @@ export function FireMembershipProvider({ children }: { children: ReactNode }) {
     } catch {
       /* offline / misconfigured */
       return null;
+    } finally {
+      setEntitlementLoading(false);
     }
-  }, [user]);
+  }, [user, authLoading, authReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -186,12 +198,22 @@ export function FireMembershipProvider({ children }: { children: ReactNode }) {
       tier,
       record,
       membership,
+      entitlementLoading,
       refresh,
       setTierDemo,
       syncServerEntitlement,
       pendingMembershipRequest,
     }),
-    [tier, record, membership, refresh, setTierDemo, syncServerEntitlement, pendingMembershipRequest],
+    [
+      tier,
+      record,
+      membership,
+      entitlementLoading,
+      refresh,
+      setTierDemo,
+      syncServerEntitlement,
+      pendingMembershipRequest,
+    ],
   );
 
   return <FireMembershipContext.Provider value={value}>{children}</FireMembershipContext.Provider>;

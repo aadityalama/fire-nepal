@@ -3,7 +3,7 @@
 import { ArrowRight, Flame } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { startTransition, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AuthGlassShell } from "@/components/product/auth/AuthGlassShell";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { DEFAULT_POST_LOGIN_PATH, sanitizeInternalNextPath } from "@/lib/auth-redirect";
@@ -31,8 +31,10 @@ export function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [loginPhase, setLoginPhase] = useState<LoginPhase>("idle");
   const busy = loginPhase !== "idle";
+  const redirecting = Boolean(user) && !loading;
   const errorId = useId();
   const formRef = useRef<HTMLFormElement>(null);
+  const redirectedRef = useRef(false);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -47,8 +49,15 @@ export function LoginScreen() {
 
   useEffect(() => {
     if (loading) return;
-    if (!user) return;
-    router.replace(next);
+    if (!user) {
+      redirectedRef.current = false;
+      return;
+    }
+    if (redirectedRef.current) return;
+    redirectedRef.current = true;
+    startTransition(() => {
+      router.replace(next);
+    });
     console.log("[auth] Redirect completed", { next });
   }, [loading, user, router, next]);
 
@@ -60,7 +69,7 @@ export function LoginScreen() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || redirecting) return;
     setError(null);
     if (!email.trim()) {
       setError(FORM_MESSAGES.emailInvalid);
@@ -80,123 +89,140 @@ export function LoginScreen() {
       return;
     }
     setLoginPhase("signing");
+    // Redirect is owned by the effect above once `user` is set — avoids duplicate navigations.
   }
 
-  const buttonLabel = loginPhase === "loading" ? "Loading..." : loginPhase === "signing" ? "Signing you in..." : "Continue";
+  const buttonLabel =
+    loginPhase === "loading"
+      ? "Loading..."
+      : loginPhase === "signing" || redirecting
+        ? "Signing you in..."
+        : "Continue";
+
+  // Paint the form immediately. Only swap to a full-page spinner when an existing
+  // session is confirmed and we are redirecting — never block first paint on getSession.
+  if (redirecting) {
+    return (
+      <AuthGlassShell>
+        <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 rounded-[1.5rem] border border-emerald-400/15 bg-white/[0.03] p-10 backdrop-blur-xl">
+          <div className="h-10 w-10 animate-spin rounded-full border-2 border-emerald-400/30 border-t-emerald-400" aria-hidden />
+          <p className="text-sm font-semibold text-emerald-100/75">Opening your workspace…</p>
+        </div>
+      </AuthGlassShell>
+    );
+  }
 
   return (
     <AuthGlassShell>
-      {loading ? (
-        <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 rounded-[1.5rem] border border-emerald-400/15 bg-white/[0.03] p-10 backdrop-blur-xl">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-emerald-400/30 border-t-emerald-400" aria-hidden />
-          <p className="text-sm font-semibold text-emerald-100/75">Checking your session…</p>
-        </div>
-      ) : (
-        <div className="rounded-[1.5rem] border border-emerald-400/18 bg-white/[0.04] p-6 shadow-[0_24px_80px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:p-8">
-          <div className="flex items-center gap-3">
-            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-emerald-400 to-lime-400 text-emerald-950 shadow-lg shadow-emerald-500/25 ring-1 ring-white/15">
-              <Flame size={22} />
-            </span>
-            <div>
-              <h1 className="text-2xl font-black tracking-tight text-white sm:text-3xl">Sign in</h1>
-              <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-200/45">Secure workspace access</p>
-            </div>
+      <div className="rounded-[1.5rem] border border-emerald-400/18 bg-white/[0.04] p-6 shadow-[0_24px_80px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:p-8">
+        <div className="flex items-center gap-3">
+          <span className="grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-emerald-400 to-lime-400 text-emerald-950 shadow-lg shadow-emerald-500/25 ring-1 ring-white/15">
+            <Flame size={22} />
+          </span>
+          <div>
+            <h1 className="text-2xl font-black tracking-tight text-white sm:text-3xl">Sign in</h1>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-emerald-200/45">Secure workspace access</p>
           </div>
-          <p className="mt-4 text-sm font-medium leading-relaxed text-emerald-100/65">
-            Encrypted session cookie, bank-grade transport, and local-first dashboards after authentication.
+        </div>
+        <p className="mt-4 text-sm font-medium leading-relaxed text-emerald-100/65">
+          Encrypted session cookie, bank-grade transport, and local-first dashboards after authentication.
+        </p>
+        {authRecovery ? (
+          <p role="status" className="mt-4 text-sm font-semibold text-amber-200/90">
+            Your previous session cookies were too large or corrupted and were cleared. Sign in again to continue.
           </p>
-          {authRecovery ? (
-            <p role="status" className="mt-4 text-sm font-semibold text-amber-200/90">
-              Your previous session cookies were too large or corrupted and were cleared. Sign in again to continue.
+        ) : null}
+        {loading ? (
+          <p role="status" className="mt-3 text-xs font-semibold text-emerald-200/50">
+            Checking for an existing session…
+          </p>
+        ) : null}
+
+        <form ref={formRef} className="mt-8 space-y-4" onSubmit={onSubmit} aria-busy={busy}>
+          <label className="block">
+            <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Email</span>
+            <input
+              type="email"
+              autoComplete="email"
+              inputMode="email"
+              enterKeyHint="next"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (error) setError(null);
+              }}
+              disabled={busy}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
+              className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
+              placeholder="you@company.com"
+              required
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Password</span>
+            <input
+              type="password"
+              autoComplete="current-password"
+              enterKeyHint="go"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError(null);
+              }}
+              disabled={busy}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
+              className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
+              placeholder="Your password"
+              required
+              minLength={6}
+            />
+            <span className="mt-1.5 block text-[11px] font-semibold text-emerald-200/40">Use the password for your FIRE Nepal account.</span>
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-emerald-100/80">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                disabled={busy}
+                className="h-4 w-4 rounded border-emerald-400/40 bg-black/40 text-emerald-500 focus:ring-emerald-500/40"
+              />
+              Remember me
+            </label>
+            <Link href="/forgot-password" className="text-sm font-black text-emerald-300 transition hover:text-white">
+              Forgot password?
+            </Link>
+          </div>
+
+          {error ? (
+            <p id={errorId} role="alert" aria-live="assertive" className="text-sm font-semibold text-rose-300">
+              {error}
             </p>
           ) : null}
-
-          <form ref={formRef} className="mt-8 space-y-4" onSubmit={onSubmit} aria-busy={busy}>
-            <label className="block">
-              <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Email</span>
-              <input
-                type="email"
-                autoComplete="email"
-                inputMode="email"
-                enterKeyHint="next"
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  if (error) setError(null);
-                }}
-                disabled={busy}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? errorId : undefined}
-                className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
-                placeholder="you@company.com"
-                required
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Password</span>
-              <input
-                type="password"
-                autoComplete="current-password"
-                enterKeyHint="go"
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (error) setError(null);
-                }}
-                disabled={busy}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? errorId : undefined}
-                className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
-                placeholder="Your password"
-                required
-                minLength={6}
-              />
-              <span className="mt-1.5 block text-[11px] font-semibold text-emerald-200/40">Use the password for your FIRE Nepal account.</span>
-            </label>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-emerald-100/80">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  disabled={busy}
-                  className="h-4 w-4 rounded border-emerald-400/40 bg-black/40 text-emerald-500 focus:ring-emerald-500/40"
-                />
-                Remember me
-              </label>
-              <Link href="/forgot-password" className="text-sm font-black text-emerald-300 transition hover:text-white">
-                Forgot password?
-              </Link>
-            </div>
-
-            {error ? (
-              <p id={errorId} role="alert" aria-live="assertive" className="text-sm font-semibold text-rose-300">
-                {error}
-              </p>
+          <button
+            type="submit"
+            disabled={busy}
+            aria-busy={busy}
+            className="group flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-4 py-3 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition enabled:hover:-translate-y-0.5 enabled:hover:shadow-emerald-400/35 disabled:opacity-60"
+          >
+            {busy ? (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-950/30 border-t-emerald-950" aria-hidden />
             ) : null}
-            <button
-              type="submit"
-              disabled={busy}
-              aria-busy={busy}
-              className="group flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-4 py-3 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition enabled:hover:-translate-y-0.5 enabled:hover:shadow-emerald-400/35 disabled:opacity-60"
-            >
-              {busy ? (
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-950/30 border-t-emerald-950" aria-hidden />
-              ) : null}
-              {buttonLabel}
-              {!busy ? <ArrowRight size={18} className="transition group-hover:translate-x-0.5" /> : null}
-            </button>
-          </form>
+            {buttonLabel}
+            {!busy ? <ArrowRight size={18} className="transition group-hover:translate-x-0.5" /> : null}
+          </button>
+        </form>
 
-          <p className="mt-8 text-center text-sm font-semibold text-zinc-400">
-            New here?{" "}
-            <Link href="/signup" className="font-black text-emerald-300 hover:text-white">
-              Create an account
-            </Link>
-          </p>
-        </div>
-      )}
+        <p className="mt-8 text-center text-sm font-semibold text-zinc-400">
+          New here?{" "}
+          <Link href="/signup" className="font-black text-emerald-300 hover:text-white">
+            Create an account
+          </Link>
+        </p>
+      </div>
     </AuthGlassShell>
   );
 }

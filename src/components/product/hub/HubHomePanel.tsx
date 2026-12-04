@@ -4,7 +4,6 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
-  BadgeCheck,
   Banknote,
   Bell,
   Brain,
@@ -22,22 +21,20 @@ import {
   Landmark,
   LayoutGrid,
   LineChart,
-  Lock,
   PiggyBank,
   Plane,
   Play,
   ReceiptText,
-  Settings,
   ShieldCheck,
   Sparkles,
   Target,
   TrendingUp,
-  UserRound,
   Users,
   Wallet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useMemo } from "react";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { useFireMembership } from "@/contexts/FireMembershipContext";
@@ -46,17 +43,24 @@ import { FIRE_BIZ_I18N } from "@/lib/fire-biz/i18n";
 import { loadProductOnboarding } from "@/lib/product-onboarding-storage";
 import { MainAppCard, type LauncherItem } from "@/components/product/hub/MainAppCard";
 
+const HubAccountTools = dynamic(
+  () => import("@/components/product/hub/HubAccountTools").then((m) => m.HubAccountTools),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="mt-2.5 grid grid-cols-2 gap-3 sm:gap-4" aria-busy="true" aria-label="Loading account tools">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="h-[108px] animate-pulse rounded-2xl border border-emerald-400/10 bg-emerald-950/25" />
+        ))}
+      </div>
+    ),
+  },
+);
+
 type MembershipSectionId = "free" | "premium" | "elite";
 
 type MembershipLauncherItem = LauncherItem & {
   plan: MembershipSectionId;
-};
-
-type ToolLauncherItem = {
-  href: string;
-  title: string;
-  icon: LucideIcon;
-  accent: string;
 };
 
 const MEMBERSHIP_APP_SECTIONS: Array<{
@@ -438,39 +442,6 @@ const MEMBERSHIP_APP_SECTIONS: Array<{
   },
 ];
 
-const ACCOUNT_TOOLS: ToolLauncherItem[] = [
-  {
-    href: "/dashboard/profile",
-    title: "My Profile",
-    icon: UserRound,
-    accent: "from-emerald-500/20 to-lime-400/10",
-  },
-  {
-    href: "/dashboard/membership",
-    title: "Membership",
-    icon: BadgeCheck,
-    accent: "from-amber-500/15 to-emerald-500/10",
-  },
-  {
-    href: "/dashboard/security",
-    title: "Security",
-    icon: Lock,
-    accent: "from-sky-500/15 to-emerald-500/10",
-  },
-  {
-    href: "/dashboard/settings",
-    title: "Settings",
-    icon: Settings,
-    accent: "from-indigo-500/15 to-emerald-500/10",
-  },
-  {
-    href: "/account",
-    title: "Account",
-    icon: CreditCard,
-    accent: "from-emerald-500/20 to-cyan-400/10",
-  },
-];
-
 function MembershipSectionHeader({
   section,
   light,
@@ -526,39 +497,10 @@ function MembershipSectionHeader({
   );
 }
 
-function CompactToolCard({ item, light }: { item: ToolLauncherItem; light: boolean }) {
-  return (
-    <Link
-      href={item.href}
-      className={`group relative flex h-[108px] touch-manipulation flex-col items-center justify-center gap-2.5 overflow-hidden rounded-2xl border px-3 py-3 transition duration-200 active:scale-[0.98] sm:h-[112px] ${
-        light
-          ? "border-emerald-200/80 bg-white/95 shadow-[0_12px_40px_-24px_rgba(15,23,42,0.12)] hover:border-emerald-400/50"
-          : "border-emerald-400/15 bg-emerald-950/35 shadow-[0_20px_60px_rgba(0,0,0,0.35)] hover:border-emerald-300/35"
-      }`}
-    >
-      <div className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${item.accent} opacity-90`} aria-hidden />
-      <span
-        className={`relative z-10 grid h-10 w-10 shrink-0 place-items-center rounded-xl border ${
-          light ? "border-emerald-200/80 bg-emerald-50 text-emerald-700" : "border-white/10 bg-black/30 text-lime-200"
-        }`}
-      >
-        <item.icon size={20} strokeWidth={2.1} />
-      </span>
-      <h3
-        className={`relative z-10 max-w-full truncate px-1 text-center text-xs font-black leading-tight sm:text-sm ${
-          light ? "text-slate-900" : "text-white"
-        }`}
-      >
-        {item.title}
-      </h3>
-    </Link>
-  );
-}
-
 export function HubHomePanel() {
   const onboarding = useMemo(() => loadProductOnboarding(), []);
   const { isAdmin, isNepseHubAdmin } = useProductAuth();
-  const { tier } = useFireMembership();
+  const { tier, entitlementLoading } = useFireMembership();
   const { resolvedTheme } = useFireTheme();
   const light = resolvedTheme === "light";
   const fireBiz = FIRE_BIZ_I18N.en.hubPromo;
@@ -681,7 +623,16 @@ export function HubHomePanel() {
             <MembershipSectionHeader section={section} light={light} />
             <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
               {section.apps.map((item) => {
-                const locked = item.plan === "elite" ? tier !== "elite" : item.plan === "premium" ? tier === "free" : false;
+                // While entitlement loads, keep free apps unlocked and show a soft lock skeleton
+                // for paid apps so a slow membership API never blocks the hub shell.
+                const locked =
+                  entitlementLoading && item.plan !== "free"
+                    ? false
+                    : item.plan === "elite"
+                      ? tier !== "elite"
+                      : item.plan === "premium"
+                        ? tier === "free"
+                        : false;
                 const lockBadge = item.plan === "elite" ? "Elite" : item.plan === "premium" ? "Premium" : undefined;
 
                 return (
@@ -695,6 +646,11 @@ export function HubHomePanel() {
                 );
               })}
             </div>
+            {entitlementLoading && section.id !== "free" ? (
+              <p className={`text-[11px] font-semibold ${light ? "text-slate-500" : "text-emerald-200/45"}`}>
+                Confirming {section.title} access…
+              </p>
+            ) : null}
           </div>
           ))}
         <p className={`sr-only`}>{fireBiz.description}</p>
@@ -704,11 +660,7 @@ export function HubHomePanel() {
         <h2 id="hub-account-tools" className={`text-xs font-black uppercase tracking-[0.18em] ${eyebrowCls}`}>
           Account
         </h2>
-        <div className="mt-2.5 grid grid-cols-2 gap-3 sm:gap-4">
-          {ACCOUNT_TOOLS.map((item) => (
-            <CompactToolCard key={`${item.href}-${item.title}`} item={item} light={light} />
-          ))}
-        </div>
+        <HubAccountTools light={light} />
       </section>
     </div>
   );

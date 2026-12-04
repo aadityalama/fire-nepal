@@ -18,6 +18,7 @@ import {
 import { sanitizeSmartRemindersStore } from "@/lib/smart-reminders/sanitize";
 import type { InAppNotification, Reminder, SmartRemindersStore } from "@/lib/smart-reminders/types";
 import { formatYmd, startOfLocalDay } from "@/lib/smart-reminders/date-utils";
+import { isUnauthorizedApiError } from "@/lib/auth-session-gate";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { FIRE_NEPAL_GLOBAL_WORKSPACE_RESET_EVENT } from "@/lib/fire-nepal/workspace-data-reset";
 
@@ -63,6 +64,14 @@ function dedupeSetFromNotifications(notifications: InAppNotification[]): Set<str
   return s;
 }
 
+class SoftUnauthorizedError extends Error {
+  readonly status = 401;
+  constructor() {
+    super("Unauthorized");
+    this.name = "SoftUnauthorizedError";
+  }
+}
+
 async function fetchCloudReminders(): Promise<Reminder[]> {
   const r = await fetch("/api/scheduled-reminders", { credentials: "include", cache: "no-store" });
   let msg: string | undefined;
@@ -73,12 +82,15 @@ async function fetchCloudReminders(): Promise<Reminder[]> {
   } catch {
     msg = undefined;
   }
+  if (isUnauthorizedApiError(r.status, msg)) {
+    throw new SoftUnauthorizedError();
+  }
   throw new Error(msg ?? `Could not load cloud reminders (${r.status}).`);
 }
 
 export function SmartRemindersProvider({ children }: { children: ReactNode }) {
-  const { user, authMode } = useProductAuth();
-  const cloudEnabled = isSupabaseConfigured() && authMode === "supabase" && Boolean(user);
+  const { user, authMode, authReady } = useProductAuth();
+  const cloudEnabled = isSupabaseConfigured() && authMode === "supabase" && authReady && Boolean(user);
 
   const [store, setStore, hydrated] = useLocalStorageJsonState<SmartRemindersStore>({
     storageKey: STORAGE_KEY,
@@ -96,11 +108,18 @@ export function SmartRemindersProvider({ children }: { children: ReactNode }) {
     try {
       const list = await fetchCloudReminders();
       setCloudReminders(list);
+      setCloudLoaded(true);
     } catch (e) {
+      // Expired/missing session → stay on local cache; never toast "Unauthorized" on login surfaces.
+      if (e instanceof SoftUnauthorizedError || (e instanceof Error && isUnauthorizedApiError(401, e.message))) {
+        setCloudReminders(null);
+        setCloudLoaded(false);
+        return;
+      }
       toast.error(e instanceof Error ? e.message : "Could not sync reminders from Supabase.");
+      setCloudLoaded(true);
     } finally {
       setCloudSyncing(false);
-      setCloudLoaded(true);
     }
   }, [cloudEnabled]);
 

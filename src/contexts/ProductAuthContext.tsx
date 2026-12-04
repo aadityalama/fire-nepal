@@ -1,6 +1,7 @@
 "use client";
 
 import type { Session, User } from "@supabase/supabase-js";
+import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   clearProductAuthSession,
@@ -13,6 +14,7 @@ import {
   loadPendingSignupAvatar,
   savePendingSignupAvatar,
 } from "@/lib/pending-signup-avatar";
+import { canCallProtectedUserApis, isAuthSurfacePath, sessionFromSignInIsReady } from "@/lib/auth-session-gate";
 import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
 import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
 import { getPublicSiteOrigin } from "@/lib/public-site-url";
@@ -38,6 +40,12 @@ export type SignupOptions = {
 type ProductAuthContextValue = {
   user: ProductAuthUser | null;
   loading: boolean;
+  /**
+   * True once the initial auth bootstrap finished AND a user session is present.
+   * Use this (not bare `user`) before calling protected APIs so login pages
+   * never race membership/reminders/finance against an incomplete cookie write.
+   */
+  authReady: boolean;
   /** Supabase session only: true if `public.admin_users` contains this user. Always false for legacy auth. */
   isAdmin: boolean;
   /** True only when session email is the NEPSE Hub Admin allowlist (server-verified). */
@@ -176,6 +184,7 @@ function mapAuthError(error: unknown): string {
 }
 
 export function ProductAuthProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [user, setUser] = useState<ProductAuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -294,7 +303,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      if (!isSupabaseConfigured() || !user) {
+      if (!isSupabaseConfigured() || !canCallProtectedUserApis({ loading, userId: user?.id })) {
         if (!cancelled) {
           setIsAdmin(false);
           setIsNepseHubAdmin(false);
@@ -307,6 +316,13 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       }
       try {
         const r = await fetch("/api/auth/admin-status", { credentials: "include", cache: "no-store" });
+        if (r.status === 401) {
+          if (!cancelled) {
+            setIsAdmin(false);
+            setIsNepseHubAdmin(false);
+          }
+          return;
+        }
         const j = (await r.json().catch(() => ({}))) as { isAdmin?: boolean; isNepseHubAdmin?: boolean };
         if (!cancelled) {
           setIsAdmin(Boolean(j.isAdmin));
@@ -322,20 +338,42 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, loading]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured() || !user?.id) return;
+    if (!isSupabaseConfigured() || !canCallProtectedUserApis({ loading, userId: user?.id })) return;
+    // Re-runs when pathname leaves /login after sign-in so hydrate is not skipped forever.
+    if (isAuthSurfacePath(pathname)) return;
+
     let cancelled = false;
-    void hydrateAuthenticatedFinanceCache(user.id).catch((error) => {
-      if (!cancelled && process.env.NODE_ENV !== "production") {
-        console.error("[auth] finance cloud cache hydrate failed", error);
-      }
-    });
+    let idleId: number | null = null;
+    let timeoutId: number | null = null;
+
+    const runHydrate = () => {
+      if (cancelled || !user?.id) return;
+      void hydrateAuthenticatedFinanceCache(user.id).catch((error) => {
+        if (!cancelled && process.env.NODE_ENV !== "production") {
+          console.error("[auth] finance cloud cache hydrate failed", error);
+        }
+      });
+    };
+
+    // Defer finance hydration so hub shell can paint first; never block login redirect.
+    const w = typeof window !== "undefined" ? window : null;
+    if (w && typeof w.requestIdleCallback === "function") {
+      idleId = w.requestIdleCallback(runHydrate, { timeout: 1500 });
+    } else if (w) {
+      timeoutId = w.setTimeout(runHydrate, 0);
+    }
+
     return () => {
       cancelled = true;
+      if (idleId != null && w && typeof w.cancelIdleCallback === "function") {
+        w.cancelIdleCallback(idleId);
+      }
+      if (timeoutId != null && w) w.clearTimeout(timeoutId);
     };
-  }, [user?.id]);
+  }, [user?.id, loading, pathname]);
 
   const login = useCallback(async (email: string, password: string, rememberMe = true): Promise<LoginResult> => {
     if (loginInFlightRef.current) return loginInFlightRef.current;
@@ -361,12 +399,14 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             return { ok: false, error: mapAuthError(error) };
           }
           let session: Session | null = data.session;
-          if (!session) {
+          // Only fall back to getSession/refresh when sign-in did not return a session.
+          // Avoids redundant token round-trips that inflate login latency.
+          if (!sessionFromSignInIsReady(session)) {
             const current = await sb.auth.getSession();
             if (current.error) throw current.error;
             session = current.data.session;
           }
-          if (!session) {
+          if (!sessionFromSignInIsReady(session)) {
             const refreshed = await sb.auth.refreshSession();
             if (refreshed.error) throw refreshed.error;
             session = refreshed.data.session;
@@ -653,10 +693,13 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
     setIsNepseHubAdmin(false);
   }, []);
 
+  const authReady = canCallProtectedUserApis({ loading, userId: user?.id });
+
   const value = useMemo(
     () => ({
       user,
       loading,
+      authReady,
       isAdmin,
       isNepseHubAdmin,
       authMode,
@@ -667,7 +710,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       resendVerification,
       logout,
     }),
-    [user, loading, isAdmin, isNepseHubAdmin, authMode, refreshSession, login, signup, verifyEmail, resendVerification, logout],
+    [user, loading, authReady, isAdmin, isNepseHubAdmin, authMode, refreshSession, login, signup, verifyEmail, resendVerification, logout],
   );
 
   return <ProductAuthContext.Provider value={value}>{children}</ProductAuthContext.Provider>;
