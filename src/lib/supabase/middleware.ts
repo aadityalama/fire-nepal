@@ -7,6 +7,7 @@ import {
   evaluateAuthCookieWrite,
   isSupabaseAuthTokenCookieName,
   listSupabaseAuthTokenCookieNames,
+  shouldClearAuthCookiesOnWriteRefusal,
   shouldRecoverOversizedAuthCookies,
 } from "@/lib/supabase/auth-cookie-recovery";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
@@ -51,18 +52,22 @@ export async function updateSupabaseSession(request: NextRequest): Promise<{
         const existing = request.cookies.getAll().map((c) => ({ name: c.name, value: c.value }));
         const decision = evaluateAuthCookieWrite(existing, cookiesToSet);
         if (!decision.ok) {
-          // Fail closed before Set-Cookie: refuse oversized auth payloads.
+          // Refuse oversized Set-Cookie payloads. Preserve a still-valid session
+          // unless existing cookies already exceed the recovery threshold —
+          // wiping mid-request was poisoning getUser and bouncing My Profile to /login.
           console.error("[auth] middleware refused oversized auth cookie write", {
             reason: decision.reason,
             authCookieCount: decision.authCookieCount,
             approxHeaderBytes: decision.approxHeaderBytes,
           });
-          supabaseResponse = NextResponse.next({ request });
-          clearAuthTokenCookies(supabaseResponse, request);
-          for (const { name } of cookiesToSet) {
-            if (!isSupabaseAuthTokenCookieName(name)) continue;
-            request.cookies.set(name, "");
-            supabaseResponse.cookies.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+          if (shouldClearAuthCookiesOnWriteRefusal(existing)) {
+            supabaseResponse = NextResponse.next({ request });
+            clearAuthTokenCookies(supabaseResponse, request);
+            for (const { name } of cookiesToSet) {
+              if (!isSupabaseAuthTokenCookieName(name)) continue;
+              request.cookies.set(name, "");
+              supabaseResponse.cookies.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+            }
           }
           return;
         }

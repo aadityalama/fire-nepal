@@ -39,8 +39,12 @@ This is an **oversized Cookie / request-header** failure, not DNS and not Safari
 | `signInWithPassword` / `refreshSession` / `verifyOtp` / `exchangeCodeForSession` | Re-persist whatever Auth returns via `setAll` — **safe only if metadata/JWT small** |
 | Profile save / `POST /api/profile/avatar` | HTTPS URL on `user_profiles` only |
 | Product auth localStorage mirror | Strips data URLs |
-| Browser / server / middleware / callback `setAll` | **Pre-persist size guard** (refuse + clear auth-token cookies if over threshold) |
+| Browser / server / middleware / callback `setAll` | **Pre-persist size guard** (refuse oversized writes). Clears existing auth-token cookies **only when existing chunk count already exceeds the recovery threshold**; otherwise preserves the working session |
 | Middleware recovery | Clears oversized auth-token cookies **only if the request reaches the app** |
+
+### My Profile regression (post-#116)
+
+Refusing an oversized *incoming* refresh write must **not** wipe a still-valid small session. Doing so left the browser Supabase client with an in-memory user (cashflow and other non-middleware tools kept working) while middleware `getUser()` saw no cookies on `/dashboard/profile` → bounce to `/login` and a LoginScreen “Opening your workspace…” spinner loop on re-auth with `next=/dashboard/profile`.
 
 **Not responsible for re-bloat after metadata scrub:** finance records, membership rows, unrelated localStorage (except they cannot fix 494 either).
 

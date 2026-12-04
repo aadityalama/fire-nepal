@@ -96,7 +96,8 @@ export function FireMyProfilePage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const editing = searchParams.get("edit") === "1";
-  const { profile, loading: loadingProfile, saveProfile } = useCurrentUserProfile();
+  const { profile, loading: loadingProfile, error: profileError, reloadProfile, saveProfile } =
+    useCurrentUserProfile();
   const [draftProfile, setDraftProfile] = useState<PremiumMemberProfileFields | null>(null);
   const [saving, setSaving] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
@@ -149,10 +150,27 @@ export function FireMyProfilePage() {
     [membership.membershipExpiry, profile?.membershipExpiry],
   );
 
-  if (!user || loadingProfile || !profile || (editing && !draftProfile)) {
+  if (!user || loadingProfile || (editing && profile && !draftProfile)) {
     return (
       <div className="flex min-h-[40vh] items-center justify-center text-base font-medium text-zinc-400">
         Loading profile...
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3 px-4 text-center">
+        <p className="text-base font-medium text-zinc-300">
+          {profileError ?? "Could not load your profile."}
+        </p>
+        <button
+          type="button"
+          onClick={() => void reloadProfile()}
+          className="rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-4 py-2 text-sm font-black text-emerald-100 transition hover:bg-emerald-500/25"
+        >
+          Try again
+        </button>
       </div>
     );
   }

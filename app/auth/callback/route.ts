@@ -6,6 +6,7 @@ import { sanitizeInternalNextPath } from "@/lib/auth-redirect";
 import {
   evaluateAuthCookieWrite,
   isSupabaseAuthTokenCookieName,
+  shouldClearAuthCookiesOnWriteRefusal,
 } from "@/lib/supabase/auth-cookie-recovery";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
@@ -37,13 +38,15 @@ export async function GET(request: Request) {
             authCookieCount: decision.authCookieCount,
             approxHeaderBytes: decision.approxHeaderBytes,
           });
-          for (const { name } of existing) {
-            if (!isSupabaseAuthTokenCookieName(name)) continue;
-            cookieStore.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
-          }
-          for (const { name } of cookiesToSet) {
-            if (!isSupabaseAuthTokenCookieName(name)) continue;
-            cookieStore.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+          if (shouldClearAuthCookiesOnWriteRefusal(existing)) {
+            for (const { name } of existing) {
+              if (!isSupabaseAuthTokenCookieName(name)) continue;
+              cookieStore.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+            }
+            for (const { name } of cookiesToSet) {
+              if (!isSupabaseAuthTokenCookieName(name)) continue;
+              cookieStore.set(name, "", { path: "/", maxAge: 0, sameSite: "lax" });
+            }
           }
           return;
         }

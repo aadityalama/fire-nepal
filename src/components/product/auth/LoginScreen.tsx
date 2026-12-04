@@ -6,7 +6,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AuthGlassShell } from "@/components/product/auth/AuthGlassShell";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
-import { DEFAULT_POST_LOGIN_PATH, sanitizeInternalNextPath } from "@/lib/auth-redirect";
+import {
+  DEFAULT_POST_LOGIN_PATH,
+  isMiddlewareProtectedNextPath,
+  sanitizeInternalNextPath,
+} from "@/lib/auth-redirect";
 import {
   clearSupabaseAuthTokenCookiesInBrowser,
   shouldRecoverOversizedAuthCookies,
@@ -19,8 +23,11 @@ function decodeNext(raw: string | null): string {
 
 type LoginPhase = "idle" | "loading" | "signing";
 
+/** Abort stuck "Opening your workspace…" if soft-nav bounces back to /login. */
+const REDIRECT_STALL_MS = 8_000;
+
 export function LoginScreen() {
-  const { login, user, loading } = useProductAuth();
+  const { login, user, loading, logout } = useProductAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const next = decodeNext(searchParams.get("next"));
@@ -30,11 +37,13 @@ export function LoginScreen() {
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loginPhase, setLoginPhase] = useState<LoginPhase>("idle");
+  const [redirectStalled, setRedirectStalled] = useState(false);
   const busy = loginPhase !== "idle";
-  const redirecting = Boolean(user) && !loading;
+  const redirecting = Boolean(user) && !loading && !redirectStalled;
   const errorId = useId();
   const formRef = useRef<HTMLFormElement>(null);
   const redirectedRef = useRef(false);
+  const hardNavRef = useRef(false);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -51,15 +60,43 @@ export function LoginScreen() {
     if (loading) return;
     if (!user) {
       redirectedRef.current = false;
+      hardNavRef.current = false;
+      setRedirectStalled(false);
       return;
     }
+    if (redirectStalled) return;
     if (redirectedRef.current) return;
     redirectedRef.current = true;
+
+    // Password sign-in → middleware-protected next: full navigation so cookies
+    // and middleware getUser() stay aligned (fixes My Profile bounce/spinner).
+    if (hardNavRef.current && isMiddlewareProtectedNextPath(next)) {
+      console.log("[auth] Redirect completed (hard)", { next });
+      window.location.assign(next);
+      return;
+    }
+
     startTransition(() => {
       router.replace(next);
     });
     console.log("[auth] Redirect completed", { next });
-  }, [loading, user, router, next]);
+  }, [loading, user, router, next, redirectStalled]);
+
+  useEffect(() => {
+    if (!redirecting) return undefined;
+    const timer = window.setTimeout(() => {
+      // Soft-nav bounced back to /login (still mounted) — stop the infinite spinner.
+      if (typeof window !== "undefined" && window.location.pathname.startsWith("/login")) {
+        setRedirectStalled(true);
+        redirectedRef.current = false;
+        hardNavRef.current = false;
+        setLoginPhase("idle");
+        setError("Could not open your workspace from this session. Please sign in again.");
+        void logout();
+      }
+    }, REDIRECT_STALL_MS);
+    return () => window.clearTimeout(timer);
+  }, [redirecting, logout]);
 
   useEffect(() => {
     if (loginPhase !== "loading") return undefined;
@@ -71,6 +108,7 @@ export function LoginScreen() {
     e.preventDefault();
     if (busy || redirecting) return;
     setError(null);
+    setRedirectStalled(false);
     if (!email.trim()) {
       setError(FORM_MESSAGES.emailInvalid);
       focusFirstInvalid(formRef.current);
@@ -88,6 +126,7 @@ export function LoginScreen() {
       setError(r.error ?? "Could not sign in. Check your email and password, then try again.");
       return;
     }
+    hardNavRef.current = true;
     setLoginPhase("signing");
     // Redirect is owned by the effect above once `user` is set — avoids duplicate navigations.
   }
