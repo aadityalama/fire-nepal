@@ -20,7 +20,6 @@ import {
   UserRound,
   WalletCards,
 } from "lucide-react";
-import { MemberCardDownloadPanel } from "@/components/membership/MemberCardDownloadPanel";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -481,8 +480,6 @@ export function FireMyProfilePage() {
           </Link>
         </div>
       </header>
-
-      <MemberCardDownloadPanel className="space-y-4" />
 
       <section className="relative overflow-hidden rounded-[1.75rem] border border-emerald-500/20 bg-gradient-to-br from-emerald-500/[0.12] via-[#04140f]/95 to-[#020807] p-5 shadow-[0_28px_80px_rgba(0,0,0,0.55)] backdrop-blur-2xl sm:p-6 lg:p-7">
         <div className="pointer-events-none absolute -left-24 top-0 h-72 w-72 rounded-full bg-lime-400/10 blur-3xl" aria-hidden />
