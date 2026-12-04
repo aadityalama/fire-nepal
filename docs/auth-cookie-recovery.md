@@ -37,7 +37,8 @@ This is an **oversized Cookie / request-header** failure, not DNS and not Safari
 |------|-------------------------------------------|
 | `signUp` (`ProductAuthContext`) | **No** — `{ name }` only; photo → Storage / `user_profiles` |
 | `signInWithPassword` / `refreshSession` / `verifyOtp` / `exchangeCodeForSession` | Re-persist whatever Auth returns via `setAll` — **safe only if metadata/JWT small** |
-| Profile save / `POST /api/profile/avatar` | HTTPS URL on `user_profiles` only |
+| Profile save / `POST /api/profile/avatar` | Client + server optimize to WebP ≤200KB (fit 512×512); HTTPS URL on `user_profiles` only |
+| Legacy `POST /api/auth/signup` avatar | Rejects Base64/data URLs in production or when Supabase is configured (no oversized pending-verify cookies) |
 | Product auth localStorage mirror | Strips data URLs |
 | Browser / server / middleware / callback `setAll` | **Pre-persist size guard** (refuse oversized writes). Clears existing auth-token cookies **only when existing chunk count already exceeds the recovery threshold**; otherwise preserves the working session |
 | Middleware recovery | Clears oversized auth-token cookies **only if the request reaches the app** |

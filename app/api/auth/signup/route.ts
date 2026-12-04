@@ -5,11 +5,16 @@ import { isLegacyAuthBlockedInProduction, legacyAuthNotPersistedResponse } from 
 import { buildPendingSignupCookie, OTP_TTL_MS } from "@/auth/server/pending-verify-cookie";
 import { sendSignupVerificationOtpEmail } from "@/auth/server/verification-email";
 import { isEmailRegistered } from "@/auth/server/user-store";
+import { isDataImageUrl } from "@/lib/profile-avatar";
 import { isResendApiKeyConfigured } from "@/lib/resend-api";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 export const runtime = "nodejs";
 
-const MAX_AVATAR_CHARS = 6_800_000; // ~5MB base64 data URL headroom
+/** Local-only legacy headroom. Production / Supabase hosts must not put Base64 into cookies. */
+const MAX_AVATAR_CHARS_LOCAL = 6_800_000;
+/** HTTPS avatar URL cap for any cookie-backed legacy pending signup. */
+const MAX_AVATAR_HTTPS_CHARS = 2_048;
 
 type Body = {
   name?: string;
@@ -47,10 +52,25 @@ export async function POST(req: Request) {
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
   const confirmPassword = typeof body.confirmPassword === "string" ? body.confirmPassword : "";
-  const avatarUrl: string | null =
+  const rawAvatar: string | null =
     typeof body.avatarUrl === "string" && body.avatarUrl.length > 0 ? body.avatarUrl : null;
-  if (avatarUrl && avatarUrl.length > MAX_AVATAR_CHARS) {
-    return NextResponse.json({ error: "Profile image is too large (max 5MB)." }, { status: 400 });
+  // Guard: never introduce oversized Base64 avatar cookies in production or when
+  // Supabase is the primary auth path (Cookie header / CDN 494 risk).
+  let avatarUrl: string | null = rawAvatar;
+  if (avatarUrl) {
+    const blockDataInCookie = process.env.NODE_ENV === "production" || isSupabaseConfigured();
+    if (blockDataInCookie && (isDataImageUrl(avatarUrl) || avatarUrl.length > MAX_AVATAR_HTTPS_CHARS)) {
+      return NextResponse.json(
+        {
+          error:
+            "Profile photos cannot be stored in the legacy signup cookie. Use the main signup form (photos upload to secure storage after sign-in).",
+        },
+        { status: 400 },
+      );
+    }
+    if (!blockDataInCookie && avatarUrl.length > MAX_AVATAR_CHARS_LOCAL) {
+      return NextResponse.json({ error: "Profile image is too large (max 5MB)." }, { status: 400 });
+    }
   }
 
   if (name.length < 2) {

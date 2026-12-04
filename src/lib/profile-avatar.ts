@@ -1,9 +1,24 @@
 /** Profile avatar validation — never put Base64/data URLs into auth metadata. */
 
 export const PROFILE_AVATAR_BUCKET = "profile_avatars";
+/** Original picker / upload input ceiling (before client optimization). */
 export const PROFILE_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
-/** Soft cap for temporary pending signup photo in sessionStorage (not cookies). */
-export const PROFILE_AVATAR_PENDING_MAX_CHARS = 7_000_000;
+/** Longest edge after optimization (fit inside square, aspect preserved). */
+export const PROFILE_AVATAR_MAX_EDGE_PX = 512;
+/** Adaptive WebP target band after optimization. */
+export const PROFILE_AVATAR_TARGET_MIN_BYTES = 50 * 1024;
+export const PROFILE_AVATAR_TARGET_MAX_BYTES = 150 * 1024;
+/** Hard ceiling for optimized avatar bytes (client + server). */
+export const PROFILE_AVATAR_OPTIMIZED_MAX_BYTES = 200 * 1024;
+export const PROFILE_AVATAR_OUTPUT_MIME = "image/webp" as const;
+/**
+ * Soft cap for temporary pending signup photo in sessionStorage (not cookies).
+ * Sized for optimized WebP (≤200KB binary ≈ ~270KB base64) with headroom.
+ */
+export const PROFILE_AVATAR_PENDING_MAX_CHARS = 400_000;
+/** Reject absurd decoded rasters before / during processing (decompression bomb guard). */
+export const PROFILE_AVATAR_MAX_DECODE_EDGE_PX = 8_192;
+export const PROFILE_AVATAR_MAX_INPUT_PIXELS = 40_000_000;
 export const PROFILE_AVATAR_ALLOWED_MIME = ["image/jpeg", "image/png", "image/webp"] as const;
 export const PROFILE_AVATAR_ALLOWED_MIME_SET = new Set<string>(PROFILE_AVATAR_ALLOWED_MIME);
 
@@ -61,7 +76,7 @@ export function mimeToExt(mime: string): string {
   return "jpg";
 }
 
-/** Browser helper: turn a validated data URL into a File for multipart upload. */
+/** Browser helper: turn a validated (preferably optimized) data URL into a File for multipart upload. */
 export async function dataImageUrlToFile(dataUrl: string, filename = "avatar"): Promise<File | null> {
   if (typeof window === "undefined") return null;
   const trimmed = dataUrl.trim();
@@ -70,7 +85,12 @@ export async function dataImageUrlToFile(dataUrl: string, filename = "avatar"): 
     const res = await fetch(trimmed);
     const blob = await res.blob();
     if (!PROFILE_AVATAR_ALLOWED_MIME_SET.has(blob.type)) return null;
-    if (blob.size <= 0 || blob.size > PROFILE_AVATAR_MAX_BYTES) return null;
+    // Optimized WebP should be ≤200KB; allow up to original 5MB only as a safety net.
+    const maxBytes =
+      blob.type === PROFILE_AVATAR_OUTPUT_MIME
+        ? PROFILE_AVATAR_OPTIMIZED_MAX_BYTES
+        : PROFILE_AVATAR_MAX_BYTES;
+    if (blob.size <= 0 || blob.size > maxBytes) return null;
     const ext = mimeToExt(blob.type);
     return new File([blob], `${filename}.${ext}`, { type: blob.type });
   } catch {
