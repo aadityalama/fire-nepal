@@ -15,6 +15,7 @@ function read(rel) {
 }
 
 const configSrc = read("src/lib/auth/passkeys-config.ts");
+const allowlistSrc = read("src/lib/auth/passkey-allowlist.ts");
 const capabilitySrc = read("src/lib/auth/passkey-capability.ts");
 const errorsSrc = read("src/lib/auth/passkey-errors.ts");
 const stepUpSrc = read("src/lib/auth/passkey-step-up.ts");
@@ -29,6 +30,7 @@ const membership = read("src/lib/fire-membership.ts");
 const envExample = read(".env.example");
 const configToml = read("supabase/config.toml");
 const docs = read("docs/auth/passkeys.md");
+const isolationDoc = read("docs/auth/passkeys-existing-project-isolation.md");
 
 describe("passkeys feature flag & RP config", () => {
   it("defaults off and documents production RP ID / origins", () => {
@@ -38,8 +40,11 @@ describe("passkeys feature flag & RP config", () => {
     assert.match(configSrc, /https:\/\/firenepal\.com/);
     assert.match(configSrc, /https:\/\/www\.firenepal\.com/);
     assert.match(configSrc, /passkey-staging\.firenepal\.com/);
+    assert.match(configSrc, /FIRE_PASSKEY_CONTROLLED_TEST_HOST|FIRE_PASSKEY_RP_ORIGINS_CONTROLLED_TEST/);
     assert.match(configSrc, /mfaRequiredForAuthAal2|stepUpNotServerEnforced/);
     assert.match(envExample, /NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED/);
+    assert.match(envExample, /NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST/);
+    assert.match(envExample, /EXISTING FIRE Nepal Supabase project|existing FIRE Nepal/i);
     assert.match(configToml, /firenepal\.com/);
     assert.match(configToml, /Do NOT add \*\.vercel\.app/);
   });
@@ -61,6 +66,38 @@ describe("passkeys feature flag & RP config", () => {
       if (prev === undefined) delete process.env.NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED;
       else process.env.NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED = prev;
     }
+  });
+
+  it("allowlist restricts management emails when configured (UI only)", () => {
+    assert.match(allowlistSrc, /NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST/);
+    assert.match(allowlistSrc, /isEmailAllowedForPasskeyManagement/);
+    assert.match(allowlistSrc, /does NOT isolate Supabase Auth/i);
+    assert.match(passkeysSection, /isEmailAllowedForPasskeyManagement/);
+    assert.match(passkeysSection, /authorized test accounts/);
+
+    function parsePasskeyAllowlist(raw) {
+      if (!raw || !raw.trim()) return [];
+      const seen = new Set();
+      const out = [];
+      for (const part of raw.split(/[,;\s]+/)) {
+        const email = part.trim().toLowerCase();
+        if (!email || !email.includes("@")) continue;
+        if (seen.has(email)) continue;
+        seen.add(email);
+        out.push(email);
+      }
+      return out;
+    }
+    function isEmailAllowedForPasskeyManagement(email, raw) {
+      const list = parsePasskeyAllowlist(raw);
+      if (list.length === 0) return true;
+      if (!email) return false;
+      return list.includes(email.trim().toLowerCase());
+    }
+    assert.equal(isEmailAllowedForPasskeyManagement("a@example.com", ""), true);
+    assert.equal(isEmailAllowedForPasskeyManagement("a@example.com", "a@example.com,b@example.com"), true);
+    assert.equal(isEmailAllowedForPasskeyManagement("c@example.com", "a@example.com"), false);
+    assert.equal(isEmailAllowedForPasskeyManagement(null, "a@example.com"), false);
   });
 });
 
@@ -138,13 +175,17 @@ describe("passkeys wiring", () => {
     assert.doesNotMatch(membership, /webauthn/i);
   });
 
-  it("documents MFA AAL2, residual risk, staging, and rollback", () => {
+  it("documents MFA AAL2, residual risk, shared-project isolation, and rollback", () => {
     assert.match(docs, /AAL2/);
     assert.match(docs, /TOTP MFA/);
     assert.match(docs, /Residual risk/);
     assert.match(docs, /Rollback/);
     assert.match(docs, /localhost/);
     assert.match(docs, /passkeys-staging/);
+    assert.match(docs, /passkeys-existing-project-isolation/);
+    assert.match(docs, /existing.*FIRE Nepal Supabase project|existing FIRE Nepal/i);
+    assert.match(isolationDoc, /Safe Auth-layer isolation cannot be achieved/);
+    assert.match(isolationDoc, /Approval request/);
   });
 });
 

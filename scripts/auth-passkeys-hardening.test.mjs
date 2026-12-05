@@ -115,32 +115,42 @@ describe("FIRE Nepal hardening docs and feature posture", () => {
   const totp = read("src/components/dashboard/TotpMfaSecuritySection.tsx");
 
   it("implements MFA + AAL2 and documents residual non-MFA Auth risk", () => {
-    assert.match(hardening, /App MFA \+ Auth AAL2 implemented/);
+    assert.match(hardening, /App MFA \+ Auth AAL2/);
     assert.match(hardening, /HasMFAEnabled/);
     assert.match(hardening, /requirePasskeyManagementAAL/);
     assert.match(hardening, /Residual risk/);
-    assert.match(hardening, /production Passkeys still OFF/i);
+    assert.match(hardening, /hosted Auth Passkeys still OFF|Passkeys \*\*disabled\*\*/i);
     assert.match(passkeysDoc, /Hardening phase status/);
     assert.match(passkeysDoc, /implemented/i);
     assert.match(mfa, /requirePasskeyManagementAAL|HasMFAEnabled|getMfaAssurance/);
     assert.match(totp, /Enable authenticator 2FA/);
   });
 
-  it("keeps feature flag default-off and gates UI on MFA + AAL2", () => {
+  it("keeps feature flag default-off and gates UI on MFA + AAL2 + allowlist", () => {
     assert.match(config, /isPasskeysFeatureEnabled/);
     assert.match(config, /mfaRequiredForAuthAal2|residualNonMfaApiRisk/);
+    assert.match(config, /appAllowlistNotAuthIsolation|sharedProjectNoSecondAuth/);
     assert.match(section, /hasVerifiedTotpFactor/);
     assert.match(section, /NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED/);
     assert.match(section, /AAL2/);
+    assert.match(section, /isEmailAllowedForPasskeyManagement/);
   });
 
-  it("documents isolated staging without requiring production RP changes", () => {
+  it("documents shared-project controlled testing (no second Supabase project)", () => {
+    const isolation = read("docs/auth/passkeys-existing-project-isolation.md");
     assert.match(hardening, /passkey-staging\.firenepal\.com/);
-    assert.match(hardening, /Separate/);
-    assert.match(hardening, /Production.*disabled/i);
+    assert.match(hardening, /Existing.*FIRE Nepal project|existing FIRE Nepal/i);
+    assert.match(hardening, /do not create a second|Existing/i);
+    assert.match(hardening, /disabled until approval|Auth Passkeys disabled/i);
     assert.match(staging, /iPhone Face ID/);
     assert.match(staging, /Do not change production/i);
+    assert.match(staging, /Do not create a second Supabase project/);
     assert.match(staging, /NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED/);
+    assert.match(staging, /NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST/);
     assert.match(staging, /passkey-staging\.firenepal\.com/);
+    assert.match(staging, /firenepal\.com/);
+    assert.match(isolation, /Safe Auth-layer isolation cannot be achieved/);
+    assert.match(isolation, /Free Plan project limit/);
+    assert.match(isolation, /STOP before Auth dashboard/);
   });
 });

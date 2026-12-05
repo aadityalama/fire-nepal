@@ -187,11 +187,15 @@ password_requirements = ""
 # Configure passkey sign-ins (Supabase Auth beta).
 # Keep disabled until you intentionally enable local Auth passkeys for testing.
 # App UI is also gated by NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED (default off).
-# Production hosted Auth (Dashboard → Authentication → Passkeys) must use:
+# Hosted Auth uses the EXISTING FIRE Nepal project (do not create a second project).
+# Enabling Passkeys hosted is project-wide — app allowlists do not isolate Auth APIs.
+# Hosted Auth (Dashboard → Authentication → Passkeys), only after explicit approval:
 #   rp_display_name = "FIRE Nepal"
 #   rp_id = "firenepal.com"
 #   rp_origins = ["https://firenepal.com", "https://www.firenepal.com"]
-# Do NOT add *.vercel.app wildcards to production origins.
+# Optional controlled test origin (same RP ID): "https://passkey-staging.firenepal.com"
+# Do NOT add *.vercel.app wildcards to origins.
+# See docs/auth/passkeys-existing-project-isolation.md
 # [auth.passkey]
 # enabled = false
 

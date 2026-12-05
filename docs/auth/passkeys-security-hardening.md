@@ -1,8 +1,8 @@
 # Passkeys security hardening — MFA + AAL2 (PR #121)
 
-**Status: App MFA + Auth AAL2 implemented for enrolled users; production Passkeys still OFF**  
-**Date:** 2026-12-05 (Asia/Seoul)  
-**Decision:** Ship Supabase TOTP MFA + AAL2 gates for passkey register/remove. Keep production Passkeys **disabled** until staging Face ID testing and explicit approval. Residual non-MFA Auth API risk remains documented below.
+**Status: App MFA + Auth AAL2 + allowlist implemented; hosted Auth Passkeys still OFF**  
+**Date:** 2026-12-06 (Asia/Seoul)  
+**Decision:** Ship Supabase TOTP MFA + AAL2 gates for passkey register/remove, plus an optional test-account allowlist. Use the **existing** FIRE Nepal Supabase project (no second project). Keep hosted Passkeys **disabled** until isolation residual risk is explicitly approved. See [`passkeys-existing-project-isolation.md`](./passkeys-existing-project-isolation.md).
 
 ## Requirement
 
@@ -47,9 +47,10 @@ If Auth Passkeys are enabled **project-wide**, accounts **without** MFA can stil
 
 Mitigation until Auth adds a non-MFA gate:
 
-- Keep **Auth Passkeys disabled** in the **production** Supabase project.
-- Enable Passkeys only on the **isolated staging** project for Face ID testing.
+- Keep **Auth Passkeys disabled** on the existing FIRE Nepal Supabase project until approval.
+- App allowlist (`NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST`) restricts **UI only** — not Auth APIs.
 - Require MFA before UI management (already implemented).
+- Controlled HTTPS testing (after approval) uses RP ID `firenepal.com` + `passkey-staging.firenepal.com` origin on the **same** project.
 
 ## Upstream options for full closure
 
@@ -66,20 +67,21 @@ Passkeys UI → require MFA + AAL2 → Auth register/delete (server AAL2 if MFA)
 Password login + Remember Me + recovery always remain
 ```
 
-`NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED` default **off**. Do **not** enable hosted Passkeys in production without approval.
+`NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED` default **off**. Do **not** enable hosted Passkeys without approval.
 
-## Isolated staging
+## Controlled testing (shared project)
 
-See [`passkeys-staging.md`](./passkeys-staging.md). Do **not** create DNS / projects / production settings without the manual steps the owner performs.
+See [`passkeys-staging.md`](./passkeys-staging.md) and [`passkeys-existing-project-isolation.md`](./passkeys-existing-project-isolation.md). Do **not** create a second Supabase project. Do **not** change DNS / Auth / Production env without owner approval.
 
 | Item | Value |
 | --- | --- |
 | Host | `passkey-staging.firenepal.com` (HTTPS) |
-| Supabase | **Separate** project (not production) |
-| RP ID | `passkey-staging.firenepal.com` |
-| Origins | `https://passkey-staging.firenepal.com` only |
-| App flag | `NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED=true` (staging env only) |
-| Production | Passkeys disabled; flag false |
+| Supabase | **Existing** FIRE Nepal project |
+| RP ID | `firenepal.com` (same as production — do not use a temporary RP ID) |
+| Origins | production hosts + `https://passkey-staging.firenepal.com` (never `*.vercel.app`) |
+| App flag | `NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED=true` (staging deployment only) |
+| Allowlist | `NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST` = dedicated test emails |
+| Production | Auth Passkeys disabled until approval; flag false |
 
 ## Test results (this phase)
 
@@ -88,7 +90,9 @@ See [`passkeys-staging.md`](./passkeys-staging.md). Do **not** create DNS / proj
 | Auth `requirePasskeyManagementAAL` | AAL2 **only if** `HasMFAEnabled()` |
 | App TOTP MFA + login challenge | **Implemented** |
 | App passkey gate on MFA + AAL2 | **Implemented** |
-| Residual non-MFA Auth API risk | **Documented** — keep Auth Passkeys off in production |
+| App test-account allowlist | **Implemented** (UI only) |
+| Shared-project isolation | **Cannot fully isolate Auth APIs** — documented STOP |
+| Residual non-MFA Auth API risk | **Documented** — keep Auth Passkeys off until approval |
 | Production Auth / DNS / merge / deploy | **Not modified** without approval |
 
 ## References

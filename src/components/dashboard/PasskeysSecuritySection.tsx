@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { TotpChallengeForm } from "@/components/auth/TotpChallengeForm";
 import { EncryptionBadge } from "@/components/security/SecurityUi";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
+import { isEmailAllowedForPasskeyManagement, isPasskeyAllowlistActive } from "@/lib/auth/passkey-allowlist";
 import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/passkey-capability";
 import { isPasskeyUserCancellation, mapPasskeyError } from "@/lib/auth/passkey-errors";
 import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
@@ -37,6 +38,8 @@ type PendingAction = { type: "register" } | { type: "remove"; passkeyId: string 
 export function PasskeysSecuritySection() {
   const { user, authMode } = useProductAuth();
   const featureOn = isPasskeysFeatureEnabled();
+  const allowlistActive = isPasskeyAllowlistActive();
+  const allowlisted = isEmailAllowedForPasskeyManagement(user?.email);
   const [capability, setCapability] = useState<PasskeyCapability | null>(null);
   const [passkeys, setPasskeys] = useState<PasskeyListItem[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -69,7 +72,7 @@ export function PasskeysSecuritySection() {
   }, [authMode]);
 
   const refreshList = useCallback(async () => {
-    if (!featureOn || authMode !== "supabase") return;
+    if (!featureOn || authMode !== "supabase" || !allowlisted) return;
     setLoadingList(true);
     try {
       const sb = getSupabaseBrowserClient();
@@ -82,7 +85,7 @@ export function PasskeysSecuritySection() {
     } finally {
       setLoadingList(false);
     }
-  }, [featureOn, authMode]);
+  }, [featureOn, authMode, allowlisted]);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,15 +99,36 @@ export function PasskeysSecuritySection() {
 
   useEffect(() => {
     if (!user || authMode !== "supabase") return;
-    void refreshSecurityState();
+    let cancelled = false;
+    // Defer so setState inside refresh* is not synchronous in the effect body.
+    queueMicrotask(() => {
+      if (!cancelled) void refreshSecurityState();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [user, authMode, refreshSecurityState]);
 
   useEffect(() => {
-    if (!featureOn || authMode !== "supabase" || !user) return;
-    void refreshList();
-  }, [featureOn, authMode, user, refreshList]);
+    if (!featureOn || authMode !== "supabase" || !user || !allowlisted) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void refreshList();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [featureOn, authMode, user, allowlisted, refreshList]);
 
   const runRegister = useCallback(async () => {
+    if (!isEmailAllowedForPasskeyManagement(user?.email)) {
+      setMsg({
+        tone: "err",
+        text: "Passkey registration is restricted to authorized test accounts during controlled testing.",
+      });
+      setPending(null);
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -130,10 +154,18 @@ export function PasskeysSecuritySection() {
       setBusy(false);
       setPending(null);
     }
-  }, [refreshList]);
+  }, [refreshList, user?.email]);
 
   const runRemove = useCallback(
     async (passkeyId: string) => {
+      if (!isEmailAllowedForPasskeyManagement(user?.email)) {
+        setMsg({
+          tone: "err",
+          text: "Passkey management is restricted to authorized test accounts during controlled testing.",
+        });
+        setPending(null);
+        return;
+      }
       setBusy(true);
       setMsg(null);
       try {
@@ -155,7 +187,7 @@ export function PasskeysSecuritySection() {
         setPending(null);
       }
     },
-    [refreshList],
+    [refreshList, user?.email],
   );
 
   const ensureAal2Then = useCallback(
@@ -200,6 +232,13 @@ export function PasskeysSecuritySection() {
     async (e: FormEvent) => {
       e.preventDefault();
       if (!renameId || busy) return;
+      if (!isEmailAllowedForPasskeyManagement(user?.email)) {
+        setMsg({
+          tone: "err",
+          text: "Passkey management is restricted to authorized test accounts during controlled testing.",
+        });
+        return;
+      }
       const friendlyName = renameValue.trim();
       if (!friendlyName) {
         setMsg({ tone: "err", text: "Enter a name for this passkey." });
@@ -225,7 +264,7 @@ export function PasskeysSecuritySection() {
         setBusy(false);
       }
     },
-    [renameId, renameValue, busy, refreshList],
+    [renameId, renameValue, busy, refreshList, user?.email],
   );
 
   if (!featureOn) {
@@ -263,6 +302,29 @@ export function PasskeysSecuritySection() {
     );
   }
 
+  if (allowlistActive && !allowlisted) {
+    return (
+      <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-6 backdrop-blur-xl">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">
+              Face ID &amp; Passkeys
+            </h2>
+            <p className="mt-3 max-w-2xl text-sm text-zinc-400">
+              Experimental Face ID / passkey management is limited to authorized test accounts. Your account continues
+              to use email and password (and authenticator 2FA if enabled). No action is required.
+            </p>
+          </div>
+          <EncryptionBadge>Not available</EncryptionBadge>
+        </div>
+        <p className="mt-4 text-xs leading-relaxed text-zinc-500">
+          App allowlists do not change Supabase Auth project settings. Password login, sessions, and MFA remain
+          unchanged for all users.
+        </p>
+      </div>
+    );
+  }
+
   const enableLabel = capability?.enableLabel ?? "Enable Passkey";
 
   return (
@@ -291,9 +353,10 @@ export function PasskeysSecuritySection() {
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden />
         <span>
           Adding or removing a passkey requires a verified authenticator and an <strong className="font-black">AAL2</strong>{" "}
-          session. Supabase Auth rejects AAL1 passkey register/delete once MFA is enrolled. Residual risk: if Auth
-          Passkeys are enabled project-wide, accounts <em>without</em> MFA can still be targeted via direct Auth API —
-          keep Auth Passkeys off in production until you accept that residual or Auth adds a non-MFA gate.
+          session. Supabase Auth rejects AAL1 passkey register/delete once MFA is enrolled. App allowlists hide
+          management for non-test accounts but do <em>not</em> isolate Auth APIs. Residual risk: if Auth Passkeys are
+          enabled on this shared project, accounts <em>without</em> MFA can still be targeted via direct Auth API —
+          keep Auth Passkeys off until you accept that residual or Auth adds a non-MFA gate.
         </span>
       </div>
 
