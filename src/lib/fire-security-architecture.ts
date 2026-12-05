@@ -18,5 +18,8 @@ export const SECURITY_ROADMAP: ReadonlyArray<{ phase: SecurityRoadmapPhase; note
   { phase: "session-hardening", note: "Short-lived access + rotated refresh; revoke-all endpoint." },
   { phase: "db-encryption", note: "Envelope encryption for PII + portfolio snapshots at rest." },
   { phase: "cloud-sync-e2e", note: "Optional client keys; server never sees plaintext portfolio JSON." },
-  { phase: "device-trust", note: "WebAuthn / passkeys + risk-based step-up for new devices." },
+  {
+    phase: "device-trust",
+    note: "Native Supabase Auth passkeys (feature-flagged) + future MFA AAL2 step-up for credential changes.",
+  },
 ];

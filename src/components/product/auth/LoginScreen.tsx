@@ -1,11 +1,13 @@
 "use client";
 
-import { ArrowRight, Flame } from "lucide-react";
+import { ArrowRight, Fingerprint, Flame } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AuthGlassShell } from "@/components/product/auth/AuthGlassShell";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
+import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/passkey-capability";
+import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
 import {
   DEFAULT_POST_LOGIN_PATH,
   isMiddlewareProtectedNextPath,
@@ -27,23 +29,37 @@ type LoginPhase = "idle" | "loading" | "signing";
 const REDIRECT_STALL_MS = 8_000;
 
 export function LoginScreen() {
-  const { login, user, loading, logout } = useProductAuth();
+  const { login, loginWithPasskey, user, loading, logout, authMode } = useProductAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const next = decodeNext(searchParams.get("next"));
   const authRecovery = searchParams.get("auth_recovery") === "1";
+  const passkeysEnabled = isPasskeysFeatureEnabled() && authMode === "supabase";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [loginPhase, setLoginPhase] = useState<LoginPhase>("idle");
   const [redirectStalled, setRedirectStalled] = useState(false);
+  const [capability, setCapability] = useState<PasskeyCapability | null>(null);
   const busy = loginPhase !== "idle";
   const redirecting = Boolean(user) && !loading && !redirectStalled;
   const errorId = useId();
   const formRef = useRef<HTMLFormElement>(null);
   const redirectedRef = useRef(false);
   const hardNavRef = useRef(false);
+
+  useEffect(() => {
+    if (!passkeysEnabled) return;
+    let cancelled = false;
+    void resolvePasskeyCapability().then((c) => {
+      if (!cancelled) setCapability(c);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [passkeysEnabled]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -68,7 +84,7 @@ export function LoginScreen() {
     if (redirectedRef.current) return;
     redirectedRef.current = true;
 
-    // Password sign-in → middleware-protected next: full navigation so cookies
+    // Password / passkey sign-in → middleware-protected next: full navigation so cookies
     // and middleware getUser() stay aligned (fixes My Profile bounce/spinner).
     if (hardNavRef.current && isMiddlewareProtectedNextPath(next)) {
       console.log("[auth] Redirect completed (hard)", { next });
@@ -104,10 +120,35 @@ export function LoginScreen() {
     return () => window.clearTimeout(timer);
   }, [loginPhase]);
 
+  async function onPasskeySignIn() {
+    if (busy || redirecting || !passkeysEnabled) return;
+    setError(null);
+    setInfo(null);
+    setRedirectStalled(false);
+    if (capability && !capability.webAuthnSupported) {
+      setError("This browser does not support passkeys. Use email and password instead.");
+      return;
+    }
+    setLoginPhase("loading");
+    const r = await loginWithPasskey(rememberMe);
+    if (!r.ok) {
+      setLoginPhase("idle");
+      if (r.cancelled) {
+        setInfo(r.error ?? "Passkey sign-in was cancelled.");
+        return;
+      }
+      setError(r.error ?? "Could not sign in with a passkey. Try again or use email and password.");
+      return;
+    }
+    hardNavRef.current = true;
+    setLoginPhase("signing");
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (busy || redirecting) return;
     setError(null);
+    setInfo(null);
     setRedirectStalled(false);
     if (!email.trim()) {
       setError(FORM_MESSAGES.emailInvalid);
@@ -137,6 +178,8 @@ export function LoginScreen() {
       : loginPhase === "signing" || redirecting
         ? "Signing you in..."
         : "Continue";
+
+  const passkeyLabel = capability?.signInLabel ?? "Sign in with Passkey";
 
   // Paint the form immediately. Only swap to a full-page spinner when an existing
   // session is confirmed and we are redirecting — never block first paint on getSession.
@@ -177,7 +220,42 @@ export function LoginScreen() {
           </p>
         ) : null}
 
-        <form ref={formRef} className="mt-8 space-y-4" onSubmit={onSubmit} aria-busy={busy}>
+        {passkeysEnabled ? (
+          <div className="mt-8 space-y-3">
+            <button
+              type="button"
+              disabled={busy || capability?.webAuthnSupported === false}
+              onClick={() => {
+                void onPasskeySignIn();
+              }}
+              aria-busy={busy}
+              className="group flex w-full min-h-[52px] items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3 text-sm font-black text-emerald-50 shadow-[0_0_0_1px_rgba(52,211,153,0.12)] transition enabled:hover:border-emerald-300/50 enabled:hover:bg-emerald-500/25 disabled:opacity-60"
+            >
+              {busy ? (
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-200/30 border-t-emerald-100" aria-hidden />
+              ) : (
+                <Fingerprint size={18} className="text-emerald-300" aria-hidden />
+              )}
+              {busy ? buttonLabel : passkeyLabel}
+            </button>
+            <p className="text-center text-[11px] font-semibold leading-relaxed text-emerald-200/45">
+              {capability?.hint ??
+                "Use Face ID, Touch ID, fingerprint, Windows Hello, or a saved passkey. No email required."}
+            </p>
+            <div className="flex items-center gap-3 py-1" aria-hidden>
+              <div className="h-px flex-1 bg-white/10" />
+              <span className="text-[10px] font-black uppercase tracking-[0.16em] text-zinc-500">or use email</span>
+              <div className="h-px flex-1 bg-white/10" />
+            </div>
+          </div>
+        ) : null}
+
+        <form
+          ref={formRef}
+          className={`space-y-4 ${passkeysEnabled ? "mt-4" : "mt-8"}`}
+          onSubmit={onSubmit}
+          aria-busy={busy}
+        >
           <label className="block">
             <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Email</span>
             <input
@@ -239,6 +317,11 @@ export function LoginScreen() {
           {error ? (
             <p id={errorId} role="alert" aria-live="assertive" className="text-sm font-semibold text-rose-300">
               {error}
+            </p>
+          ) : null}
+          {info && !error ? (
+            <p role="status" className="text-sm font-semibold text-amber-200/90">
+              {info}
             </p>
           ) : null}
           <button

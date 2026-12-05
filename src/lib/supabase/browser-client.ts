@@ -8,6 +8,7 @@ import {
   shouldClearAuthCookiesOnWriteRefusal,
   type AuthCookiePair,
 } from "@/lib/supabase/auth-cookie-recovery";
+import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
 let browserClient: ReturnType<typeof createBrowserClient<Database>> | null = null;
@@ -129,6 +130,8 @@ export function getSupabaseBrowserClient() {
         autoRefreshToken: true,
         detectSessionInUrl: true,
         persistSession: true,
+        // Official Supabase Auth passkeys (beta). Gated by NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED.
+        ...(isPasskeysFeatureEnabled() ? { experimental: { passkey: true } } : {}),
       },
     });
   }
