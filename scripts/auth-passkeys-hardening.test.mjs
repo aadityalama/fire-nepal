@@ -38,6 +38,73 @@ describe("Supabase Auth passkey management AAL matrix", () => {
   });
 });
 
+/**
+ * Models the LoginScreen race that caused stall logout after MFA landed:
+ * bootstrap opening redirect before hardNav consumed redirectedRef via soft-nav.
+ */
+function simulatePostLoginRedirect({ claimOwnershipBeforeUserEffect, setHardNavBeforeAllowRedirect }) {
+  let hardNav = false;
+  let redirected = false;
+  let usedSoftNav = false;
+  let usedHardNav = false;
+  let postAuthOwned = false;
+
+  function tryRedirect() {
+    if (redirected) return;
+    redirected = true;
+    if (hardNav) usedHardNav = true;
+    else usedSoftNav = true;
+  }
+
+  // Password submit
+  if (claimOwnershipBeforeUserEffect) postAuthOwned = true;
+
+  // Session bootstrap effect (runs when user becomes set)
+  if (!postAuthOwned) {
+    if (!setHardNavBeforeAllowRedirect) {
+      // Bug: allow redirect before hardNav
+      tryRedirect();
+    }
+  }
+
+  // continueAfterPrimaryAuth success
+  hardNav = true;
+  if (setHardNavBeforeAllowRedirect || claimOwnershipBeforeUserEffect) {
+    redirected = false; // fresh attempt only if ownership prevented premature redirect
+    if (claimOwnershipBeforeUserEffect && !usedSoftNav) {
+      tryRedirect();
+    } else if (!claimOwnershipBeforeUserEffect && setHardNavBeforeAllowRedirect) {
+      tryRedirect();
+    } else if (claimOwnershipBeforeUserEffect) {
+      tryRedirect();
+    }
+  } else if (!redirected) {
+    tryRedirect();
+  }
+
+  return { usedHardNav, usedSoftNav, stalled: usedSoftNav && !usedHardNav };
+}
+
+describe("LoginScreen MFA redirect race (regression)", () => {
+  it("stalls when bootstrap soft-navs before hardNav (pre-fix bug)", () => {
+    const r = simulatePostLoginRedirect({
+      claimOwnershipBeforeUserEffect: false,
+      setHardNavBeforeAllowRedirect: false,
+    });
+    assert.equal(r.stalled, true);
+    assert.equal(r.usedSoftNav, true);
+  });
+
+  it("uses hard nav when ownership is claimed before bootstrap", () => {
+    const r = simulatePostLoginRedirect({
+      claimOwnershipBeforeUserEffect: true,
+      setHardNavBeforeAllowRedirect: true,
+    });
+    assert.equal(r.stalled, false);
+    assert.equal(r.usedHardNav, true);
+  });
+});
+
 describe("FIRE Nepal hardening docs and feature posture", () => {
   const hardening = read("docs/auth/passkeys-security-hardening.md");
   const passkeysDoc = read("docs/auth/passkeys.md");

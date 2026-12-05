@@ -91,6 +91,29 @@ describe("passkeys wiring", () => {
     assert.match(loginScreen, /mfaRequired/);
   });
 
+  it("claims post-auth MFA ownership before login resolves and sets hardNav before redirect", () => {
+    // Regression: bootstrap MFA probe must not soft-nav ahead of hardNav (stall logout).
+    assert.match(loginScreen, /postAuthOwnedRef/);
+    assert.match(loginScreen, /mfaProbePending/);
+    const submitIdx = loginScreen.indexOf("async function onSubmit");
+    const submitBlock = loginScreen.slice(submitIdx);
+    const awaitLoginIdx = submitBlock.indexOf("await login(");
+    assert.ok(awaitLoginIdx > 0);
+    assert.ok(
+      submitBlock.lastIndexOf("postAuthOwnedRef.current = true", awaitLoginIdx) >= 0,
+      "postAuthOwnedRef must be claimed before await login",
+    );
+    assert.ok(
+      submitBlock.lastIndexOf("setMfaProbePending(true)", awaitLoginIdx) >= 0,
+      "mfaProbePending must block redirect before await login",
+    );
+    // Success path: hardNav then clear probe (match comment + ordering in continueAfterPrimaryAuth)
+    assert.match(
+      loginScreen,
+      /hardNavRef\.current = true;\s*setLoginPhase\("signing"\);\s*setMfaProbePending\(false\);/,
+    );
+  });
+
   it("security dashboard has TOTP MFA and passkeys section gated on MFA + AAL2", () => {
     assert.match(securityPage, /PasskeysSecuritySection/);
     assert.match(securityPage, /TotpMfaSecuritySection/);

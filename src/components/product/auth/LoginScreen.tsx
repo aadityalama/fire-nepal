@@ -46,49 +46,51 @@ export function LoginScreen() {
   const [redirectStalled, setRedirectStalled] = useState(false);
   const [capability, setCapability] = useState<PasskeyCapability | null>(null);
   const [mfaRequired, setMfaRequired] = useState(false);
-  /** Sync gate so redirect cannot race ahead of async AAL / MFA checks. */
-  const mfaGateReadyRef = useRef(authMode !== "supabase");
-  const [, bumpMfaGate] = useState(0);
+  /**
+   * Blocks redirect until AAL is known for Supabase sessions.
+   * Starts true for Supabase so an existing session cannot soft-nav before the probe.
+   */
+  const [mfaProbePending, setMfaProbePending] = useState(() => authMode === "supabase");
   const busy = loginPhase !== "idle";
   const redirecting =
-    Boolean(user) && !loading && !redirectStalled && !mfaRequired && mfaGateReadyRef.current;
+    Boolean(user) && !loading && !redirectStalled && !mfaRequired && !mfaProbePending;
   const errorId = useId();
   const formRef = useRef<HTMLFormElement>(null);
   const redirectedRef = useRef(false);
   const hardNavRef = useRef(false);
-  const mfaBootstrappedRef = useRef(false);
-
-  function openMfaGate() {
-    mfaGateReadyRef.current = true;
-    bumpMfaGate((n) => n + 1);
-  }
-
-  function closeMfaGate() {
-    mfaGateReadyRef.current = false;
-    bumpMfaGate((n) => n + 1);
-  }
+  /** Fresh password/passkey sign-in owns MFA — skip the session-bootstrap probe. */
+  const postAuthOwnedRef = useRef(false);
+  const sessionMfaProbedRef = useRef(false);
 
   async function continueAfterPrimaryAuth(): Promise<void> {
-    closeMfaGate();
+    postAuthOwnedRef.current = true;
+    sessionMfaProbedRef.current = true;
     redirectedRef.current = false;
+    setMfaProbePending(true);
+    setMfaRequired(false);
+
     let needsChallenge = false;
     if (authMode === "supabase") {
       try {
         const aal = await getMfaAssurance();
         needsChallenge = sessionNeedsMfaChallenge(aal);
       } catch {
-        /* proceed with existing session if AAL probe fails */
+        /* Fail open for non-MFA path: do not block password login if AAL probe errors. */
       }
     }
+
     if (needsChallenge) {
       setMfaRequired(true);
+      setMfaProbePending(false);
       setLoginPhase("idle");
       return;
     }
-    setMfaRequired(false);
+
+    // Match pre-MFA behavior: set hardNav *before* allowing redirect so middleware-protected
+    // destinations use full navigation (avoids soft-nav bounce → stall logout).
     hardNavRef.current = true;
     setLoginPhase("signing");
-    openMfaGate();
+    setMfaProbePending(false);
   }
 
   useEffect(() => {
@@ -113,48 +115,65 @@ export function LoginScreen() {
     }
   }, [authRecovery]);
 
+  // Existing session on /login: probe MFA once. Fresh sign-in uses continueAfterPrimaryAuth.
   useEffect(() => {
     if (authMode !== "supabase") {
-      mfaGateReadyRef.current = true;
+      setMfaProbePending(false);
       return;
     }
-    if (loading || !user || mfaRequired || mfaBootstrappedRef.current) return;
+    if (loading) return;
+    if (!user) {
+      sessionMfaProbedRef.current = false;
+      postAuthOwnedRef.current = false;
+      setMfaRequired(false);
+      setMfaProbePending(false);
+      return;
+    }
+    if (postAuthOwnedRef.current || sessionMfaProbedRef.current || mfaRequired) return;
+
     let cancelled = false;
-    mfaBootstrappedRef.current = true;
-    closeMfaGate();
+    sessionMfaProbedRef.current = true;
+    setMfaProbePending(true);
     void (async () => {
       try {
         const aal = await getMfaAssurance();
-        if (cancelled) return;
+        if (cancelled || postAuthOwnedRef.current) return;
         if (sessionNeedsMfaChallenge(aal)) {
           setMfaRequired(true);
           redirectedRef.current = false;
           hardNavRef.current = false;
           setLoginPhase("idle");
+          setMfaProbePending(false);
           return;
         }
-        openMfaGate();
+        // Prefer hard nav for middleware-protected `next` (same as password sign-in).
+        if (isMiddlewareProtectedNextPath(next)) {
+          hardNavRef.current = true;
+        }
+        setMfaProbePending(false);
       } catch {
-        if (!cancelled) openMfaGate();
+        if (!cancelled && !postAuthOwnedRef.current) {
+          if (isMiddlewareProtectedNextPath(next)) {
+            hardNavRef.current = true;
+          }
+          setMfaProbePending(false);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [loading, user, authMode, mfaRequired]);
+  }, [loading, user, authMode, mfaRequired, next]);
 
   useEffect(() => {
     if (loading) return;
     if (!user) {
       redirectedRef.current = false;
       hardNavRef.current = false;
-      mfaBootstrappedRef.current = false;
       setRedirectStalled(false);
-      setMfaRequired(false);
-      mfaGateReadyRef.current = authMode !== "supabase";
       return;
     }
-    if (mfaRequired || !mfaGateReadyRef.current) return;
+    if (mfaRequired || mfaProbePending) return;
     if (redirectStalled) return;
     if (redirectedRef.current) return;
     redirectedRef.current = true;
@@ -171,7 +190,7 @@ export function LoginScreen() {
       router.replace(next);
     });
     console.log("[auth] Redirect completed", { next });
-  }, [loading, user, router, next, redirectStalled, mfaRequired, authMode]);
+  }, [loading, user, router, next, redirectStalled, mfaRequired, mfaProbePending]);
 
   useEffect(() => {
     if (!redirecting) return undefined;
@@ -205,8 +224,12 @@ export function LoginScreen() {
       return;
     }
     setLoginPhase("loading");
+    postAuthOwnedRef.current = true;
+    setMfaProbePending(true);
     const r = await loginWithPasskey(rememberMe);
     if (!r.ok) {
+      postAuthOwnedRef.current = false;
+      setMfaProbePending(false);
       setLoginPhase("idle");
       if (r.cancelled) {
         setInfo(r.error ?? "Passkey sign-in was cancelled.");
@@ -235,8 +258,14 @@ export function LoginScreen() {
       return;
     }
     setLoginPhase("loading");
+    // Claim MFA ownership before login resolves so the session-bootstrap probe cannot
+    // soft-nav ahead of hardNav (regression: stall logout after TOTP MFA landed).
+    postAuthOwnedRef.current = true;
+    setMfaProbePending(true);
     const r = await login(email, password, rememberMe);
     if (!r.ok) {
+      postAuthOwnedRef.current = false;
+      setMfaProbePending(false);
       setLoginPhase("idle");
       setError(r.error ?? "Could not sign in. Check your email and password, then try again.");
       return;
@@ -286,9 +315,9 @@ export function LoginScreen() {
             Your previous session cookies were too large or corrupted and were cleared. Sign in again to continue.
           </p>
         ) : null}
-        {loading ? (
+        {loading || (user && mfaProbePending && !mfaRequired) ? (
           <p role="status" className="mt-3 text-xs font-semibold text-emerald-200/50">
-            Checking for an existing session…
+            {loading ? "Checking for an existing session…" : "Verifying secure session…"}
           </p>
         ) : null}
 
@@ -303,12 +332,14 @@ export function LoginScreen() {
               onVerified={() => {
                 setMfaRequired(false);
                 hardNavRef.current = true;
+                redirectedRef.current = false;
                 setLoginPhase("signing");
-                openMfaGate();
+                setMfaProbePending(false);
               }}
               onCancel={() => {
                 setMfaRequired(false);
                 setLoginPhase("idle");
+                postAuthOwnedRef.current = false;
                 void logout();
               }}
             />
@@ -346,102 +377,111 @@ export function LoginScreen() {
         ) : null}
 
         {!mfaRequired ? (
-        <form
-          ref={formRef}
-          className={`space-y-4 ${passkeysEnabled ? "mt-4" : "mt-8"}`}
-          onSubmit={onSubmit}
-          aria-busy={busy}
-        >
-          <label className="block">
-            <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Email</span>
-            <input
-              type="email"
-              autoComplete="email"
-              inputMode="email"
-              enterKeyHint="next"
-              value={email}
-              onChange={(e) => {
-                setEmail(e.target.value);
-                if (error) setError(null);
-              }}
-              disabled={busy}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? errorId : undefined}
-              className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
-              placeholder="you@company.com"
-              required
-            />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">Password</span>
-            <input
-              type="password"
-              autoComplete="current-password"
-              enterKeyHint="go"
-              value={password}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                if (error) setError(null);
-              }}
-              disabled={busy}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? errorId : undefined}
-              className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
-              placeholder="Your password"
-              required
-              minLength={6}
-            />
-            <span className="mt-1.5 block text-[11px] font-semibold text-emerald-200/40">Use the password for your FIRE Nepal account.</span>
-          </label>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-emerald-100/80">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                disabled={busy}
-                className="h-4 w-4 rounded border-emerald-400/40 bg-black/40 text-emerald-500 focus:ring-emerald-500/40"
-              />
-              Remember me
-            </label>
-            <Link href="/forgot-password" className="text-sm font-black text-emerald-300 transition hover:text-white">
-              Forgot password?
-            </Link>
-          </div>
-
-          {error ? (
-            <p id={errorId} role="alert" aria-live="assertive" className="text-sm font-semibold text-rose-300">
-              {error}
-            </p>
-          ) : null}
-          {info && !error ? (
-            <p role="status" className="text-sm font-semibold text-amber-200/90">
-              {info}
-            </p>
-          ) : null}
-          <button
-            type="submit"
-            disabled={busy}
+          <form
+            ref={formRef}
+            className={`space-y-4 ${passkeysEnabled ? "mt-4" : "mt-8"}`}
+            onSubmit={onSubmit}
             aria-busy={busy}
-            className="group flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-4 py-3 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition enabled:hover:-translate-y-0.5 enabled:hover:shadow-emerald-400/35 disabled:opacity-60"
           >
-            {busy ? (
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-950/30 border-t-emerald-950" aria-hidden />
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">
+                Email
+              </span>
+              <input
+                type="email"
+                autoComplete="email"
+                inputMode="email"
+                enterKeyHint="next"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={busy}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
+                placeholder="you@company.com"
+                required
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/55">
+                Password
+              </span>
+              <input
+                type="password"
+                autoComplete="current-password"
+                enterKeyHint="go"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={busy}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                className="w-full rounded-xl border border-white/10 bg-black/35 px-4 py-3 text-sm font-semibold text-white outline-none ring-emerald-400/30 placeholder:text-zinc-600 focus:ring-2"
+                placeholder="Your password"
+                required
+                minLength={6}
+              />
+              <span className="mt-1.5 block text-[11px] font-semibold text-emerald-200/40">
+                Use the password for your FIRE Nepal account.
+              </span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-emerald-100/80">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  disabled={busy}
+                  className="h-4 w-4 rounded border-emerald-400/40 bg-black/40 text-emerald-500 focus:ring-emerald-500/40"
+                />
+                Remember me
+              </label>
+              <Link href="/forgot-password" className="text-sm font-black text-emerald-300 transition hover:text-white">
+                Forgot password?
+              </Link>
+            </div>
+
+            {error ? (
+              <p id={errorId} role="alert" aria-live="assertive" className="text-sm font-semibold text-rose-300">
+                {error}
+              </p>
             ) : null}
-            {buttonLabel}
-            {!busy ? <ArrowRight size={18} className="transition group-hover:translate-x-0.5" /> : null}
-          </button>
-        </form>
+            {info && !error ? (
+              <p role="status" className="text-sm font-semibold text-amber-200/90">
+                {info}
+              </p>
+            ) : null}
+            <button
+              type="submit"
+              disabled={busy}
+              aria-busy={busy}
+              className="group flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-4 py-3 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 transition enabled:hover:-translate-y-0.5 enabled:hover:shadow-emerald-400/35 disabled:opacity-60"
+            >
+              {busy ? (
+                <span
+                  className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-950/30 border-t-emerald-950"
+                  aria-hidden
+                />
+              ) : null}
+              {buttonLabel}
+              {!busy ? <ArrowRight size={18} className="transition group-hover:translate-x-0.5" /> : null}
+            </button>
+          </form>
         ) : null}
 
         {!mfaRequired ? (
-        <p className="mt-8 text-center text-sm font-semibold text-zinc-400">
-          New here?{" "}
-          <Link href="/signup" className="font-black text-emerald-300 hover:text-white">
-            Create an account
-          </Link>
-        </p>
+          <p className="mt-8 text-center text-sm font-semibold text-zinc-400">
+            New here?{" "}
+            <Link href="/signup" className="font-black text-emerald-300 hover:text-white">
+              Create an account
+            </Link>
+          </p>
         ) : null}
       </div>
     </AuthGlassShell>
