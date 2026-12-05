@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   CalendarDays,
   Camera,
+  Check,
   Crown,
   Gem,
   Hash,
@@ -15,7 +16,11 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { TIER_DISPLAY, type FireMembershipTier } from "@/lib/fire-membership";
-import { getProfileCardTheme, type ProfileCardTheme } from "@/lib/profile-card-theme";
+import {
+  FREE_PRICING_CARD_THEME,
+  getProfileCardTheme,
+  type ProfileCardTheme,
+} from "@/lib/profile-card-theme";
 
 function GalleryValueCard({
   theme,
@@ -99,6 +104,51 @@ function GalleryCard({ plan }: { plan: FireMembershipTier }) {
   );
 }
 
+const FREE_PRICING_BULLETS = [
+  "Basic dashboard & FIRE calculator",
+  "Limited charts & cashflow tracking",
+  "Basic portfolio workspace",
+  "Limited AI insights",
+] as const;
+
+/** Plans & Billing Free pricing card mock — same FREE_PRICING_CARD_THEME tokens. */
+function FreePricingCardGallery() {
+  return (
+    <div
+      data-pricing-card-theme="free"
+      className={`relative flex min-h-0 w-full max-w-md flex-col rounded-[1.5rem] border p-6 shadow-[0_24px_60px_rgba(0,0,0,0.45)] backdrop-blur-xl sm:p-7 ${FREE_PRICING_CARD_THEME.shellActive}`}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Sparkles className={FREE_PRICING_CARD_THEME.icon} size={22} />
+        <h3 className={FREE_PRICING_CARD_THEME.title}>Free</h3>
+      </div>
+      <p className={FREE_PRICING_CARD_THEME.tagline}>
+        Core workspace for tracking FIRE progress and exploring tools.
+      </p>
+      <div className="mt-4">
+        <p className={FREE_PRICING_CARD_THEME.price}>NPR 0</p>
+        <p className={FREE_PRICING_CARD_THEME.priceHint}>Core access · upgrade anytime</p>
+      </div>
+      <ul className="mt-6 flex flex-1 flex-col gap-3">
+        {FREE_PRICING_BULLETS.map((b) => (
+          <li key={b} className="flex min-h-[2.25rem] items-start gap-2.5 rounded-lg sm:min-h-0">
+            <Check className={FREE_PRICING_CARD_THEME.check} size={16} strokeWidth={3} aria-hidden />
+            <span className={FREE_PRICING_CARD_THEME.featureText} title={b}>
+              {b}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className={`mt-auto flex w-full items-center justify-center rounded-xl border px-4 pb-3.5 pt-8 text-sm font-black transition ${FREE_PRICING_CARD_THEME.buttonCurrent}`}
+      >
+        Current Plan
+      </button>
+    </div>
+  );
+}
+
 /** Local visual QA gallery — real Tailwind theme tokens from profile-card-theme. */
 export function ProfileCardThemeGallery() {
   return (
@@ -118,6 +168,16 @@ export function ProfileCardThemeGallery() {
           <GalleryCard plan={plan} />
         </div>
       ))}
+
+      <section className="border-t border-white/10 pt-8">
+        <p className="mb-3 text-[11px] font-black uppercase tracking-[0.16em] text-slate-300/80">
+          Plans &amp; Billing — Free pricing card (Silver Graphite)
+        </p>
+        <p className="mb-5 max-w-2xl text-sm font-semibold text-zinc-400">
+          Same Free membership tokens as My Profile — no emerald tint on shell, checks, or Current Plan.
+        </p>
+        <FreePricingCardGallery />
+      </section>
     </div>
   );
 }

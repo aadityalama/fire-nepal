@@ -55,6 +55,7 @@ import {
   type MembershipPaymentMethod,
   type MembershipRequestPlan,
 } from "@/lib/membership-payment";
+import { FREE_PRICING_CARD_THEME } from "@/lib/profile-card-theme";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 type CompareCell = boolean | "limited";
@@ -1035,10 +1036,15 @@ export function FireMembershipPage() {
                     ? "border-emerald-400/55 bg-gradient-to-b from-emerald-500/22 to-[#04140f]/95 ring-2 ring-emerald-400/35 hover:-translate-y-0.5"
                     : "border-emerald-400/35 bg-gradient-to-b from-emerald-500/12 to-[#04140f]/95 hover:-translate-y-0.5 hover:border-emerald-400/50"
                   : activeCard
-                    ? "border-emerald-400/40 bg-gradient-to-b from-emerald-500/10 to-[#04140f]/95 ring-1 ring-emerald-400/25"
-                    : "border-white/10 bg-[#061912]/90 hover:-translate-y-0.5 hover:border-emerald-500/25";
+                    ? FREE_PRICING_CARD_THEME.shellActive
+                    : FREE_PRICING_CARD_THEME.shell;
               return (
-                <div key={t} style={{ animationDelay: `${delay}ms` }} className={`${baseCard} ${eliteCard} ${sizing}`}>
+                <div
+                  key={t}
+                  data-pricing-card-theme={t}
+                  style={{ animationDelay: `${delay}ms` }}
+                  className={`${baseCard} ${eliteCard} ${sizing}`}
+                >
                   {isElite ? (
                     <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-400/50 to-transparent" />
                   ) : null}
@@ -1056,15 +1062,19 @@ export function FireMembershipPage() {
                   <div className="flex min-w-0 items-center gap-2">
                     {isElite ? <Crown className="shrink-0 text-amber-300 drop-shadow-[0_0_10px_rgba(251,191,36,0.35)]" size={22} /> : null}
                     {isPremium ? <Gem className="shrink-0 text-emerald-300" size={22} /> : null}
-                    {isFree ? <Sparkles className="shrink-0 text-zinc-400" size={22} /> : null}
-                    <h3 className="min-w-0 truncate text-xl font-black tracking-tight text-white">{TIER_DISPLAY[t].label}</h3>
+                    {isFree ? <Sparkles className={FREE_PRICING_CARD_THEME.icon} size={22} /> : null}
+                    <h3 className={isFree ? FREE_PRICING_CARD_THEME.title : "min-w-0 truncate text-xl font-black tracking-tight text-white"}>
+                      {TIER_DISPLAY[t].label}
+                    </h3>
                   </div>
-                  <p className="mt-3 min-h-[2.75rem] text-sm font-semibold leading-snug text-zinc-400 sm:min-h-[2.5rem]">{cat.tagline}</p>
+                  <p className={isFree ? FREE_PRICING_CARD_THEME.tagline : "mt-3 min-h-[2.75rem] text-sm font-semibold leading-snug text-zinc-400 sm:min-h-[2.5rem]"}>
+                    {cat.tagline}
+                  </p>
 
                   {isFree ? (
                     <div className="mt-4">
-                      <p className="text-3xl font-black tracking-tight text-white tabular-nums">{formatNpr(0)}</p>
-                      <p className="mt-1 text-xs font-semibold text-zinc-500">Core access · upgrade anytime</p>
+                      <p className={FREE_PRICING_CARD_THEME.price}>{formatNpr(0)}</p>
+                      <p className={FREE_PRICING_CARD_THEME.priceHint}>Core access · upgrade anytime</p>
                     </div>
                   ) : null}
 
@@ -1152,15 +1162,25 @@ export function FireMembershipPage() {
                           }`}
                         >
                           <Check
-                            className={`mt-0.5 h-4 w-4 shrink-0 ${isElite ? "text-amber-400" : "text-emerald-400"}`}
+                            className={
+                              isElite
+                                ? "mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                                : isFree
+                                  ? FREE_PRICING_CARD_THEME.check
+                                  : "mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+                            }
                             size={16}
                             strokeWidth={3}
                             aria-hidden
                           />
                           <span
-                            className={`min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug tracking-tight sm:text-sm ${
-                              isElite ? "text-amber-50/95" : "text-emerald-100/85"
-                            }`}
+                            className={
+                              isElite
+                                ? "min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug tracking-tight text-amber-50/95 sm:text-sm"
+                                : isFree
+                                  ? FREE_PRICING_CARD_THEME.featureText
+                                  : "min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug tracking-tight text-emerald-100/85 sm:text-sm"
+                            }
                             title={b}
                           >
                             {b}
@@ -1177,9 +1197,13 @@ export function FireMembershipPage() {
                         ? activeCard
                           ? "border border-amber-400/45 bg-amber-500/20 text-amber-50 hover:bg-amber-500/28"
                           : "border border-amber-500/30 bg-gradient-to-r from-amber-500/25 to-amber-600/15 text-amber-50 shadow-[0_12px_32px_rgba(0,0,0,0.35)] hover:border-amber-400/45 hover:brightness-110"
-                        : activeCard
-                          ? "border border-emerald-400/40 bg-emerald-500/20 text-emerald-50"
-                          : "bg-gradient-to-r from-emerald-500 to-lime-400 text-emerald-950 shadow-lg hover:brightness-110"
+                        : isFree
+                          ? activeCard
+                            ? FREE_PRICING_CARD_THEME.buttonCurrent
+                            : FREE_PRICING_CARD_THEME.buttonIdle
+                          : activeCard
+                            ? "border border-emerald-400/40 bg-emerald-500/20 text-emerald-50"
+                            : "bg-gradient-to-r from-emerald-500 to-lime-400 text-emerald-950 shadow-lg hover:brightness-110"
                     }`}
                   >
                     {activeCard

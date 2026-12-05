@@ -13,10 +13,13 @@ import {
   profileCardCountdownTone,
   resolveProfileCardThemePlan,
   PROFILE_CARD_THEMES,
+  FREE_MEMBERSHIP_PALETTE,
+  FREE_PRICING_CARD_THEME,
 } from "../src/lib/profile-card-theme.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pageSrc = readFileSync(join(root, "src/components/dashboard/FireMyProfilePage.tsx"), "utf8");
+const membershipPageSrc = readFileSync(join(root, "src/components/dashboard/FireMembershipPage.tsx"), "utf8");
 const themeSrc = readFileSync(join(root, "src/lib/profile-card-theme.ts"), "utf8");
 
 describe("profile card theme tokens", () => {
@@ -156,5 +159,36 @@ describe("FireMyProfilePage wires themes from entitlement only on hero card", ()
 
   it("theme module documents UI-only scope", () => {
     assert.match(themeSrc, /Member Profile Dashboard hero card only/);
+  });
+});
+
+describe("Free pricing card reuses Silver / Graphite membership tokens", () => {
+  it("exports Free palette matching My Profile Free theme", () => {
+    assert.equal(FREE_MEMBERSHIP_PALETTE.background, "#101820");
+    assert.equal(FREE_MEMBERSHIP_PALETTE.inner, "#293441");
+    assert.equal(FREE_MEMBERSHIP_PALETTE.border, "#64748B");
+    assert.equal(FREE_MEMBERSHIP_PALETTE.accent, "#CBD5E1");
+    assert.match(FREE_PRICING_CARD_THEME.shell, /#101820/);
+    assert.match(FREE_PRICING_CARD_THEME.shell, /#293441/);
+    assert.match(FREE_PRICING_CARD_THEME.shell, /#64748B/);
+    assert.doesNotMatch(FREE_PRICING_CARD_THEME.shell, /emerald/);
+    assert.doesNotMatch(FREE_PRICING_CARD_THEME.buttonCurrent, /emerald/);
+    assert.doesNotMatch(FREE_PRICING_CARD_THEME.buttonIdle, /emerald|lime/);
+    assert.doesNotMatch(FREE_PRICING_CARD_THEME.check, /emerald/);
+  });
+
+  it("Plans & Billing Free pricing card wires FREE_PRICING_CARD_THEME", () => {
+    assert.match(membershipPageSrc, /FREE_PRICING_CARD_THEME/);
+    assert.match(membershipPageSrc, /data-pricing-card-theme=\{t\}/);
+    assert.match(membershipPageSrc, /FREE_PRICING_CARD_THEME\.shellActive/);
+    assert.match(membershipPageSrc, /FREE_PRICING_CARD_THEME\.shell/);
+    assert.match(membershipPageSrc, /FREE_PRICING_CARD_THEME\.buttonCurrent/);
+    assert.match(membershipPageSrc, /FREE_PRICING_CARD_THEME\.buttonIdle/);
+    assert.match(membershipPageSrc, /FREE_PRICING_CARD_THEME\.check/);
+  });
+
+  it("does not remove emerald styling from Premium pricing card", () => {
+    assert.match(membershipPageSrc, /border-emerald-400\/55 bg-gradient-to-b from-emerald-500\/22/);
+    assert.match(membershipPageSrc, /from-emerald-500 to-lime-400 text-emerald-950/);
   });
 });
