@@ -162,3 +162,49 @@ export function profileCardCountdownTone(
   if (tone === "red") return "border-red-400/45 bg-red-500/15 text-red-100";
   return theme.countdownActive;
 }
+
+/**
+ * Shared Free membership Silver / Graphite palette — same tokens as the My Profile Free card.
+ * Used by Plans & Billing Free pricing card for visual consistency.
+ */
+export const FREE_MEMBERSHIP_PALETTE = {
+  background: "#101820",
+  inner: "#293441",
+  border: "#64748B",
+  accent: "#CBD5E1",
+  text: "#F1F5F9",
+  muted: "#94A3B8",
+} as const;
+
+/** Plans & Billing — Free pricing card chrome (no emerald tint). */
+export type FreePricingCardTheme = {
+  shell: string;
+  shellActive: string;
+  icon: string;
+  title: string;
+  tagline: string;
+  price: string;
+  priceHint: string;
+  check: string;
+  featureText: string;
+  buttonCurrent: string;
+  buttonIdle: string;
+};
+
+export const FREE_PRICING_CARD_THEME: FreePricingCardTheme = {
+  shell:
+    "border-[#64748B]/55 bg-gradient-to-b from-[#293441] via-[#101820] to-[#0B1218] hover:-translate-y-0.5 hover:border-[#CBD5E1]/45",
+  shellActive:
+    "border-[#CBD5E1]/60 bg-gradient-to-b from-[#314050] via-[#101820] to-[#0B1218] ring-1 ring-[#64748B]/40 hover:-translate-y-0.5",
+  icon: "shrink-0 text-[#CBD5E1]",
+  title: "min-w-0 truncate text-xl font-black tracking-tight text-[#F1F5F9]",
+  tagline: "mt-3 min-h-[2.75rem] text-sm font-semibold leading-snug text-[#94A3B8] sm:min-h-[2.5rem]",
+  price: "text-3xl font-black tracking-tight text-[#F1F5F9] tabular-nums",
+  priceHint: "mt-1 text-xs font-semibold text-[#94A3B8]",
+  check: "mt-0.5 h-4 w-4 shrink-0 text-[#CBD5E1]",
+  featureText: "min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug tracking-tight text-[#CBD5E1]/90 sm:text-sm",
+  buttonCurrent:
+    "border border-[#64748B]/70 bg-[#293441] text-[#F1F5F9] hover:bg-[#314050] hover:border-[#CBD5E1]/50",
+  buttonIdle:
+    "border border-[#CBD5E1]/45 bg-gradient-to-r from-[#64748B]/55 to-[#475569]/45 text-[#F8FAFC] shadow-lg hover:brightness-110",
+};
