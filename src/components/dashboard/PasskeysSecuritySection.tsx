@@ -2,17 +2,20 @@
 
 import type { PasskeyListItem } from "@supabase/supabase-js";
 import { Fingerprint, KeyRound, Loader2, Pencil, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/passkey-capability";
-import { isPasskeyUserCancellation, mapPasskeyError } from "@/lib/auth/passkey-errors";
-import { PASSKEY_STEP_UP_TTL_MS, isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
-import {
-  clearPasskeyStepUp,
-  isPasskeyStepUpFresh,
-  markPasskeyStepUp,
-} from "@/lib/auth/passkey-step-up";
+import { TotpChallengeForm } from "@/components/auth/TotpChallengeForm";
 import { EncryptionBadge } from "@/components/security/SecurityUi";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
+import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/passkey-capability";
+import { isPasskeyUserCancellation, mapPasskeyError } from "@/lib/auth/passkey-errors";
+import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
+import {
+  getMfaAssurance,
+  hasVerifiedTotpFactor,
+  mapMfaError,
+  sessionIsAal2,
+} from "@/lib/auth/mfa";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser-client";
 
 function formatWhen(iso: string | undefined): string {
@@ -29,7 +32,7 @@ function formatWhen(iso: string | undefined): string {
   }
 }
 
-type StepUpMode = "register" | "remove" | null;
+type PendingAction = { type: "register" } | { type: "remove"; passkeyId: string } | null;
 
 export function PasskeysSecuritySection() {
   const { user, authMode } = useProductAuth();
@@ -39,13 +42,31 @@ export function PasskeysSecuritySection() {
   const [loadingList, setLoadingList] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
-  const [stepUpMode, setStepUpMode] = useState<StepUpMode>(null);
-  const [stepUpPassword, setStepUpPassword] = useState("");
-  const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null);
+  const [mfaReady, setMfaReady] = useState(false);
+  const [aal2, setAal2] = useState(false);
+  const [securityLoading, setSecurityLoading] = useState(true);
+  const [pending, setPending] = useState<PendingAction>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
 
   const enabled = passkeys.length > 0;
+
+  const refreshSecurityState = useCallback(async () => {
+    if (authMode !== "supabase") {
+      setSecurityLoading(false);
+      return;
+    }
+    setSecurityLoading(true);
+    try {
+      const [hasMfa, aal] = await Promise.all([hasVerifiedTotpFactor(), getMfaAssurance()]);
+      setMfaReady(hasMfa);
+      setAal2(sessionIsAal2(aal));
+    } catch (e) {
+      setMsg({ tone: "err", text: mapMfaError(e) });
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, [authMode]);
 
   const refreshList = useCallback(async () => {
     if (!featureOn || authMode !== "supabase") return;
@@ -74,32 +95,14 @@ export function PasskeysSecuritySection() {
   }, []);
 
   useEffect(() => {
+    if (!user || authMode !== "supabase") return;
+    void refreshSecurityState();
+  }, [user, authMode, refreshSecurityState]);
+
+  useEffect(() => {
     if (!featureOn || authMode !== "supabase" || !user) return;
     void refreshList();
   }, [featureOn, authMode, user, refreshList]);
-
-  const verifyStepUpPassword = useCallback(async (): Promise<boolean> => {
-    if (!user?.email) {
-      setMsg({ tone: "err", text: "Your account email is required to confirm this action." });
-      return false;
-    }
-    if (stepUpPassword.length < 6) {
-      setMsg({ tone: "err", text: "Enter your current password to continue." });
-      return false;
-    }
-    const sb = getSupabaseBrowserClient();
-    const { error } = await sb.auth.signInWithPassword({
-      email: user.email,
-      password: stepUpPassword,
-    });
-    if (error) {
-      setMsg({ tone: "err", text: "Password confirmation failed. Check your password and try again." });
-      return false;
-    }
-    markPasskeyStepUp();
-    setStepUpPassword("");
-    return true;
-  }, [user?.email, stepUpPassword]);
 
   const runRegister = useCallback(async () => {
     setBusy(true);
@@ -125,8 +128,7 @@ export function PasskeysSecuritySection() {
       setMsg({ tone: "err", text: mapPasskeyError(e, "register") });
     } finally {
       setBusy(false);
-      setStepUpMode(null);
-      setPendingRemoveId(null);
+      setPending(null);
     }
   }, [refreshList]);
 
@@ -150,15 +152,33 @@ export function PasskeysSecuritySection() {
         setMsg({ tone: "err", text: mapPasskeyError(e, "manage") });
       } finally {
         setBusy(false);
-        setStepUpMode(null);
-        setPendingRemoveId(null);
+        setPending(null);
       }
     },
     [refreshList],
   );
 
+  const ensureAal2Then = useCallback(
+    (action: PendingAction) => {
+      setMsg(null);
+      if (!mfaReady) {
+        setMsg({
+          tone: "err",
+          text: "Enable authenticator 2FA first. Supabase Auth only server-enforces AAL2 for passkey changes after MFA is enrolled.",
+        });
+        return;
+      }
+      if (aal2) {
+        if (action?.type === "register") void runRegister();
+        if (action?.type === "remove") void runRemove(action.passkeyId);
+        return;
+      }
+      setPending(action);
+    },
+    [mfaReady, aal2, runRegister, runRemove],
+  );
+
   const beginRegister = useCallback(() => {
-    setMsg(null);
     if (!capability?.webAuthnSupported) {
       setMsg({
         tone: "err",
@@ -166,42 +186,14 @@ export function PasskeysSecuritySection() {
       });
       return;
     }
-    if (isPasskeyStepUpFresh()) {
-      void runRegister();
-      return;
-    }
-    setStepUpMode("register");
-    setPendingRemoveId(null);
-  }, [capability?.webAuthnSupported, runRegister]);
+    ensureAal2Then({ type: "register" });
+  }, [capability?.webAuthnSupported, ensureAal2Then]);
 
-  const beginRemove = useCallback((passkeyId: string) => {
-    setMsg(null);
-    setPendingRemoveId(passkeyId);
-    if (isPasskeyStepUpFresh()) {
-      void runRemove(passkeyId);
-      return;
-    }
-    setStepUpMode("remove");
-  }, [runRemove]);
-
-  const onStepUpSubmit = useCallback(
-    async (e: FormEvent) => {
-      e.preventDefault();
-      if (busy) return;
-      setMsg(null);
-      setBusy(true);
-      const ok = await verifyStepUpPassword();
-      setBusy(false);
-      if (!ok) return;
-      if (stepUpMode === "register") {
-        await runRegister();
-        return;
-      }
-      if (stepUpMode === "remove" && pendingRemoveId) {
-        await runRemove(pendingRemoveId);
-      }
+  const beginRemove = useCallback(
+    (passkeyId: string) => {
+      ensureAal2Then({ type: "remove", passkeyId });
     },
-    [busy, verifyStepUpPassword, stepUpMode, pendingRemoveId, runRegister, runRemove],
+    [ensureAal2Then],
   );
 
   const onRenameSubmit = useCallback(
@@ -245,19 +237,18 @@ export function PasskeysSecuritySection() {
               Face ID &amp; Passkeys
             </h2>
             <p className="mt-3 max-w-2xl text-sm text-zinc-400">
-              Passwordless sign-in with Face ID, Touch ID, fingerprint, Windows Hello, or a security key.
-              This feature is installed but disabled by the{" "}
+              Passwordless sign-in with Face ID, Touch ID, fingerprint, Windows Hello, or a security key. Disabled by{" "}
               <code className="rounded bg-black/40 px-1.5 py-0.5 text-[11px] text-emerald-200/80">
                 NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED
               </code>{" "}
-              flag until hosted Auth Passkeys are approved for this environment.
+              until staging Auth Passkeys + MFA AAL2 checks are approved. Production stays off.
             </p>
           </div>
           <EncryptionBadge>Flag off</EncryptionBadge>
         </div>
         <p className="mt-4 text-xs leading-relaxed text-zinc-500">
-          FIRE Nepal never receives Face ID, fingerprint images, or device PINs — only cryptographic public keys when
-          the feature is enabled.
+          Prerequisite: enable authenticator 2FA so Auth can enforce AAL2 on passkey register/remove. FIRE Nepal never
+          receives Face ID or fingerprint images.
         </p>
       </div>
     );
@@ -267,11 +258,7 @@ export function PasskeysSecuritySection() {
     return (
       <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-6 backdrop-blur-xl">
         <h2 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">Face ID &amp; Passkeys</h2>
-        <p className="mt-3 text-sm text-zinc-400">
-          Passkeys require Supabase cloud authentication. Configure{" "}
-          <code className="rounded bg-black/40 px-1.5 py-0.5 text-[11px]">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
-          <code className="rounded bg-black/40 px-1.5 py-0.5 text-[11px]">NEXT_PUBLIC_SUPABASE_ANON_KEY</code>.
-        </p>
+        <p className="mt-3 text-sm text-zinc-400">Passkeys require Supabase cloud authentication.</p>
       </div>
     );
   }
@@ -287,10 +274,11 @@ export function PasskeysSecuritySection() {
               Face ID &amp; Passkeys
             </h2>
             <EncryptionBadge>{enabled ? "Enabled" : "Not enabled"}</EncryptionBadge>
+            {mfaReady ? <EncryptionBadge>{aal2 ? "AAL2 ready" : "Needs AAL2"}</EncryptionBadge> : null}
           </div>
           <p className="max-w-2xl text-sm leading-relaxed text-emerald-50/70">
-            Passwordless sign-in using your device biometric or a synced passkey. FIRE Nepal never receives Face ID,
-            fingerprint images, or device PINs — only cryptographic public keys verified by Supabase Auth.
+            Passwordless sign-in using device biometrics or a synced passkey. FIRE Nepal never receives Face ID,
+            fingerprint images, or device PINs — only public keys verified by Supabase Auth.
           </p>
         </div>
         <Fingerprint className="hidden h-10 w-10 shrink-0 text-emerald-400/50 sm:block" aria-hidden />
@@ -302,22 +290,38 @@ export function PasskeysSecuritySection() {
       >
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden />
         <span>
-          Adding or removing a passkey asks for your password in this app first (
-          {Math.round(PASSKEY_STEP_UP_TTL_MS / 60000)}-minute window). This is an{" "}
-          <strong className="font-black text-amber-100">application-layer</strong> control — not a Supabase Auth server
-          guarantee unless MFA (AAL2) is enrolled. A stolen active session token could still call Auth passkey APIs
-          directly.
+          Adding or removing a passkey requires a verified authenticator and an <strong className="font-black">AAL2</strong>{" "}
+          session. Supabase Auth rejects AAL1 passkey register/delete once MFA is enrolled. Residual risk: if Auth
+          Passkeys are enabled project-wide, accounts <em>without</em> MFA can still be targeted via direct Auth API —
+          keep Auth Passkeys off in production until you accept that residual or Auth adds a non-MFA gate.
         </span>
       </div>
+
+      {securityLoading ? (
+        <p className="mt-4 inline-flex items-center gap-2 text-xs font-semibold text-zinc-500">
+          <Loader2 size={14} className="animate-spin" aria-hidden />
+          Checking MFA / AAL…
+        </p>
+      ) : null}
+
+      {!securityLoading && !mfaReady ? (
+        <div className="mt-4 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-sm text-zinc-300">
+          Enable <strong className="text-white">Two-factor (2FA)</strong> above first. That enrolls MFA so Auth can
+          enforce AAL2 for passkey changes.{" "}
+          <Link href="#totp-mfa" className="font-black text-emerald-300 hover:text-white">
+            Go to 2FA
+          </Link>
+        </div>
+      ) : null}
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <button
           type="button"
-          disabled={busy || !capability?.webAuthnSupported}
+          disabled={busy || !capability?.webAuthnSupported || !mfaReady}
           onClick={() => beginRegister()}
           className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-4 py-2.5 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/20 transition enabled:hover:-translate-y-0.5 disabled:opacity-50"
         >
-          {busy && stepUpMode === null ? (
+          {busy && !pending ? (
             <Loader2 size={16} className="animate-spin" aria-hidden />
           ) : enabled ? (
             <Plus size={16} aria-hidden />
@@ -343,54 +347,26 @@ export function PasskeysSecuritySection() {
         </p>
       ) : null}
 
-      {stepUpMode ? (
-        <form
-          onSubmit={onStepUpSubmit}
-          className="mt-5 space-y-3 rounded-xl border border-white/10 bg-black/35 p-4"
-        >
-          <p className="text-sm font-semibold text-white">
-            {stepUpMode === "register"
-              ? "Confirm your password to register a passkey"
-              : "Confirm your password to remove this passkey"}
-          </p>
-          <label className="block">
-            <span className="text-[11px] font-black uppercase tracking-[0.12em] text-emerald-200/45">
-              Current password
-            </span>
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={stepUpPassword}
-              onChange={(e) => setStepUpPassword(e.target.value)}
-              disabled={busy}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm text-white outline-none ring-emerald-500/30 focus:ring-2"
-              required
-              minLength={6}
-            />
-          </label>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-black text-emerald-950 disabled:opacity-50"
-            >
-              {busy ? "Verifying…" : "Confirm & continue"}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setStepUpMode(null);
-                setPendingRemoveId(null);
-                setStepUpPassword("");
-                clearPasskeyStepUp();
-              }}
-              className="rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-black text-zinc-300"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
+      {pending ? (
+        <div className="mt-5">
+          <TotpChallengeForm
+            title={
+              pending.type === "register"
+                ? "Verify authenticator (AAL2) to register a passkey"
+                : "Verify authenticator (AAL2) to remove this passkey"
+            }
+            submitLabel="Verify & continue"
+            disabled={busy}
+            onCancel={() => setPending(null)}
+            onVerified={async () => {
+              setAal2(true);
+              const action = pending;
+              setPending(null);
+              if (action?.type === "register") await runRegister();
+              if (action?.type === "remove") await runRemove(action.passkeyId);
+            }}
+          />
+        </div>
       ) : null}
 
       {msg ? (
@@ -406,15 +382,10 @@ export function PasskeysSecuritySection() {
 
       <div className="mt-6 space-y-3">
         {passkeys.map((pk) => (
-          <div
-            key={pk.id}
-            className="rounded-xl border border-white/10 bg-black/30 px-4 py-3"
-          >
+          <div key={pk.id} className="rounded-xl border border-white/10 bg-black/30 px-4 py-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="truncate text-sm font-black text-white">
-                  {pk.friendly_name?.trim() || "Passkey"}
-                </p>
+                <p className="truncate text-sm font-black text-white">{pk.friendly_name?.trim() || "Passkey"}</p>
                 <p className="mt-1 text-xs text-zinc-400">
                   Registered {formatWhen(pk.created_at)}
                   {pk.last_used_at ? ` · Last used ${formatWhen(pk.last_used_at)}` : " · Not used for sign-in yet"}
@@ -435,7 +406,7 @@ export function PasskeysSecuritySection() {
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !mfaReady}
                   onClick={() => beginRemove(pk.id)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-black text-rose-100 disabled:opacity-50"
                 >

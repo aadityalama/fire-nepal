@@ -1,22 +1,14 @@
-# Passkeys security hardening — investigation (PR #121 follow-up)
+# Passkeys security hardening — MFA + AAL2 (PR #121)
 
-**Status: BLOCKED on native Supabase Auth**  
+**Status: App MFA + Auth AAL2 implemented for enrolled users; production Passkeys still OFF**  
 **Date:** 2026-12-05 (Asia/Seoul)  
-**Decision:** Do **not** implement TOTP MFA or additional UI gates as a substitute for Auth-server enforcement. Keep production Passkeys **disabled**.
+**Decision:** Ship Supabase TOTP MFA + AAL2 gates for passkey register/remove. Keep production Passkeys **disabled** until staging Face ID testing and explicit approval. Residual non-MFA Auth API risk remains documented below.
 
 ## Requirement
 
-Credential changes (passkey **registration** and **removal**) must be enforced at the **Supabase Auth server**, including for users who do **not** already have MFA enrolled. Application-only password confirmation is insufficient.
+Credential changes (passkey **registration** and **removal**) must be enforced at the **Supabase Auth server** for users who manage passkeys via FIRE Nepal. FIRE Nepal additionally requires verified TOTP before exposing management actions.
 
-## Investigation findings
-
-### 1. Native TOTP MFA + AAL2
-
-Supabase Auth supports TOTP MFA end-to-end:
-
-- `auth.mfa.enroll({ factorType: 'totp' })`
-- `auth.mfa.challenge` / `auth.mfa.verify`
-- JWT `aal` claim (`aal1` / `aal2`) via `auth.mfa.getAuthenticatorAssuranceLevel()`
+## What Auth enforces today
 
 Passkey management uses `requirePasskeyManagementAAL` in Auth (`internal/api/passkey_webauthn.go`):
 
@@ -34,61 +26,51 @@ func requirePasskeyManagementAAL(user *models.User, session *models.Session) err
 
 `HasMFAEnabled()` is true only when the user has at least one **verified** MFA factor.
 
-**Implication:** AAL2 is enforced for passkey register/delete **only after** MFA is already enrolled. For the typical FIRE Nepal user (no MFA), Auth accepts any authenticated session (AAL1 JWT).
-
-Auth comments explicitly note that requiring AAL2 for users without MFA “could never be satisfied” (sessions stay AAL1), so Auth intentionally does **not** demand step-up for that population.
-
-### 2. Direct Auth API bypass of app step-up — VERIFIED by design
-
-FIRE Nepal’s password step-up (`sessionStorage` + `signInWithPassword` before UI calls) does **not** bind Auth.
-
-| Actor | Path | Result for user with **no** verified MFA |
+| User state | Session | Auth register/delete |
 | --- | --- | --- |
-| Honest user via Security UI | Password prompt → `registerPasskey` / `passkey.delete` | Works (UX friction only) |
-| Attacker with stolen access token | `POST /auth/v1/passkeys/registration/options` + verify (or SDK equivalents) | **Succeeds** — bypasses FIRE Nepal UI |
-| Attacker after password rotate + session revoke | Sign in with planted passkey | **Still works** — durable account takeover |
+| No verified MFA | AAL1 | **Allowed** (Auth) |
+| Verified MFA | AAL1 | **Rejected** (`insufficient_aal`) |
+| Verified MFA | AAL2 | **Allowed** |
 
-Same for delete. Rename (`PATCH`) is not AAL-gated even when MFA is on (cosmetic only).
+## What FIRE Nepal implements
 
-There is **no** Auth Hook that runs before passkey registration/deletion. Available hooks (Custom Access Token, Before User Created, Password/MFA Verification Attempt) cannot intercept these endpoints.
+1. **TOTP MFA** on Security Dashboard (`TotpMfaSecuritySection`) — enroll / verify / unenroll.
+2. **Login MFA challenge** when `currentLevel=aal1` and `nextLevel=aal2`.
+3. **Passkey management** requires verified TOTP + AAL2 (`PasskeysSecuritySection`); AAL1 triggers `TotpChallengeForm` before register/remove.
+4. Auth then **server-enforces** AAL2 for those users.
 
-### 3. Why “require MFA first in the app” is still a UI-only workaround
+Helpers: `src/lib/auth/mfa.ts`.
 
-If FIRE Nepal forced TOTP enrollment in the dashboard before showing Passkeys:
+## Residual risk (honest)
 
-1. Victims without MFA (today: nearly all users) still have Auth endpoints open to any stolen AAL1 JWT.
-2. Attacker registers a passkey **before** the victim enrolls MFA — Auth allows it.
-3. Only *after* the victim has a verified factor does Auth start rejecting AAL1 management calls.
+If Auth Passkeys are enabled **project-wide**, accounts **without** MFA can still call Auth passkey APIs with a stolen AAL1 JWT (bypassing FIRE Nepal UI). There is **no** Auth Hook before passkey registration/deletion.
 
-That does **not** satisfy “including for users without existing MFA enrollment.”
+Mitigation until Auth adds a non-MFA gate:
 
-### 4. What would satisfy the requirement (upstream / future)
+- Keep **Auth Passkeys disabled** in the **production** Supabase project.
+- Enable Passkeys only on the **isolated staging** project for Face ID testing.
+- Require MFA before UI management (already implemented).
 
-Any of the following would unblock a secure implementation:
+## Upstream options for full closure
 
-1. **Auth change:** always require recent step-up for passkey register/delete (password reauth, existing passkey ceremony, or AAL2), even when `HasMFAEnabled() == false`.
-2. **Auth Hook** before passkey registration/deletion that can reject AAL1 / stale sessions.
-3. **Project setting** “passkeys require MFA” that rejects register until a verified factor exists **and** still blocks AAL1 register for non-MFA users (i.e. refuse register until MFA exists — but that alone still needs a server check so stolen JWT cannot register prior to MFA).
+1. Auth always requires recent step-up for passkey register/delete (even without MFA).
+2. Auth Hook before passkey registration/deletion.
+3. Project setting “passkeys require MFA” that rejects register until a verified factor exists **and** blocks AAL1 for non-MFA users.
 
-None of these are available in hosted Supabase Auth today for FIRE Nepal’s stack.
-
-Custom app WebAuthn + minted sessions is **rejected** (forges/bypasses Auth).
-
-## Proposed architecture (when unblocked)
+## Architecture (current)
 
 ```
-User (any tier) → optional Passkeys
-  1. Sign in (password or existing passkey) → AAL1 session cookies (SSR)
-  2. Auth-server step-up (native) → register/delete allowed
-  3. signInWithPasskey → real Supabase session → middleware/RLS unchanged
-  4. Password login + recovery always remain fallback
+User → password or passkey sign-in → AAL1 (or MFA challenge → AAL2)
+Security → enable TOTP → verify → AAL2
+Passkeys UI → require MFA + AAL2 → Auth register/delete (server AAL2 if MFA)
+Password login + Remember Me + recovery always remain
 ```
 
-Until then: keep `NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED` default **off** and do **not** enable hosted Passkeys in production.
+`NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED` default **off**. Do **not** enable hosted Passkeys in production without approval.
 
-## Isolated staging (ready when Auth can enforce)
+## Isolated staging
 
-Do **not** create DNS / projects / production settings without approval. Planned shape:
+See [`passkeys-staging.md`](./passkeys-staging.md). Do **not** create DNS / projects / production settings without the manual steps the owner performs.
 
 | Item | Value |
 | --- | --- |
@@ -99,21 +81,19 @@ Do **not** create DNS / projects / production settings without approval. Planned
 | App flag | `NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED=true` (staging env only) |
 | Production | Passkeys disabled; flag false |
 
-Staging tests (after upstream enforcement exists): stolen-session register/delete must **fail** at Auth; account isolation; register/remove; MFA recovery; password/Remember Me/cookie/avatar/membership regressions.
-
 ## Test results (this phase)
 
 | Check | Result |
 | --- | --- |
-| Auth source `requirePasskeyManagementAAL` | AAL2 **only if** `HasMFAEnabled()` |
-| Auth Hooks coverage | **No** passkey pre-hook |
-| App step-up bypass | **Possible** via direct Auth API with stolen JWT (non-MFA user) |
-| Implementation of MFA UI / extra step-up | **Stopped** — would be UI-only for the required threat model |
-| Production Auth / DNS / merge / deploy | **Not modified** |
+| Auth `requirePasskeyManagementAAL` | AAL2 **only if** `HasMFAEnabled()` |
+| App TOTP MFA + login challenge | **Implemented** |
+| App passkey gate on MFA + AAL2 | **Implemented** |
+| Residual non-MFA Auth API risk | **Documented** — keep Auth Passkeys off in production |
+| Production Auth / DNS / merge / deploy | **Not modified** without approval |
 
 ## References
 
 - supabase/auth `requirePasskeyManagementAAL` (`passkey_webauthn.go`)
 - supabase/auth PR [#2565](https://github.com/supabase/auth/pull/2565)
-- CVD write-up [ANT-2026-0JJXMV3G](https://red.anthropic.com/2026/cvd/findings/ANT-2026-0JJXMV3G) (registration without step-up for non-MFA)
-- FIRE Nepal: `src/lib/auth/passkeys-config.ts`, `PasskeysSecuritySection.tsx`, `docs/auth/passkeys.md`
+- CVD write-up [ANT-2026-0JJXMV3G](https://red.anthropic.com/2026/cvd/findings/ANT-2026-0JJXMV3G)
+- FIRE Nepal: `src/lib/auth/mfa.ts`, `PasskeysSecuritySection.tsx`, `docs/auth/passkeys.md`

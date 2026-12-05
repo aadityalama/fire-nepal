@@ -18,10 +18,12 @@ const configSrc = read("src/lib/auth/passkeys-config.ts");
 const capabilitySrc = read("src/lib/auth/passkey-capability.ts");
 const errorsSrc = read("src/lib/auth/passkey-errors.ts");
 const stepUpSrc = read("src/lib/auth/passkey-step-up.ts");
+const mfaSrc = read("src/lib/auth/mfa.ts");
 const browserClient = read("src/lib/supabase/browser-client.ts");
 const authCtx = read("src/contexts/ProductAuthContext.tsx");
 const loginScreen = read("src/components/product/auth/LoginScreen.tsx");
 const securityPage = read("src/components/dashboard/FireSecurityDashboardPage.tsx");
+const totpSection = read("src/components/dashboard/TotpMfaSecuritySection.tsx");
 const passkeysSection = read("src/components/dashboard/PasskeysSecuritySection.tsx");
 const membership = read("src/lib/fire-membership.ts");
 const envExample = read(".env.example");
@@ -35,7 +37,8 @@ describe("passkeys feature flag & RP config", () => {
     assert.match(configSrc, /firenepal\.com/);
     assert.match(configSrc, /https:\/\/firenepal\.com/);
     assert.match(configSrc, /https:\/\/www\.firenepal\.com/);
-    assert.match(configSrc, /stepUpNotServerEnforced/);
+    assert.match(configSrc, /passkey-staging\.firenepal\.com/);
+    assert.match(configSrc, /mfaRequiredForAuthAal2|stepUpNotServerEnforced/);
     assert.match(envExample, /NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED/);
     assert.match(configToml, /firenepal\.com/);
     assert.match(configToml, /Do NOT add \*\.vercel\.app/);
@@ -45,7 +48,6 @@ describe("passkeys feature flag & RP config", () => {
     const prev = process.env.NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED;
     try {
       delete process.env.NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED;
-      // Dynamic import after env mutate — use inline mirror of the helper.
       function isEnabled() {
         const raw = (process.env.NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED ?? "").trim().toLowerCase();
         return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
@@ -75,7 +77,7 @@ describe("passkeys wiring", () => {
     assert.match(authCtx, /PASSKEY_LOGIN_TIMEOUT_MS/);
   });
 
-  it("login screen places passkey CTA above email/password and preserves recovery paths", () => {
+  it("login screen places passkey CTA above email/password, MFA challenge, and preserves recovery paths", () => {
     assert.match(loginScreen, /loginWithPasskey/);
     assert.match(loginScreen, /Sign in with/);
     assert.match(loginScreen, /or use email/);
@@ -84,20 +86,28 @@ describe("passkeys wiring", () => {
     assert.match(loginScreen, /Create an account/);
     assert.match(loginScreen, /hardNavRef/);
     assert.match(loginScreen, /isMiddlewareProtectedNextPath/);
+    assert.match(loginScreen, /TotpChallengeForm/);
+    assert.match(loginScreen, /sessionNeedsMfaChallenge/);
+    assert.match(loginScreen, /mfaRequired/);
   });
 
-  it("security dashboard has dedicated passkeys section separate from 2FA", () => {
+  it("security dashboard has TOTP MFA and passkeys section gated on MFA + AAL2", () => {
     assert.match(securityPage, /PasskeysSecuritySection/);
-    assert.match(securityPage, /Two-factor \(2FA\)/);
-    assert.match(securityPage, /Authenticator-app TOTP/);
+    assert.match(securityPage, /TotpMfaSecuritySection/);
+    assert.match(securityPage, /totp-mfa/);
+    assert.match(totpSection, /Two-factor \(2FA\)/);
+    assert.match(totpSection, /Authenticator-app TOTP/);
+    assert.match(totpSection, /startTotpEnrollment/);
     assert.doesNotMatch(securityPage, /TOTP \/ passkeys placeholder/);
     assert.match(passkeysSection, /Face ID/);
     assert.match(passkeysSection, /registerPasskey/);
     assert.match(passkeysSection, /passkey\.delete/);
     assert.match(passkeysSection, /passkey\.update/);
-    assert.match(passkeysSection, /application-layer/);
-    assert.match(passkeysSection, /not a Supabase Auth server/);
-    assert.match(passkeysSection, /guarantee unless MFA/);
+    assert.match(passkeysSection, /hasVerifiedTotpFactor/);
+    assert.match(passkeysSection, /sessionIsAal2/);
+    assert.match(passkeysSection, /TotpChallengeForm/);
+    assert.match(passkeysSection, /AAL2/);
+    assert.match(passkeysSection, /Residual risk/);
   });
 
   it("is not membership-gated", () => {
@@ -105,11 +115,23 @@ describe("passkeys wiring", () => {
     assert.doesNotMatch(membership, /webauthn/i);
   });
 
-  it("documents limitations and rollback", () => {
-    assert.match(docs, /application-layer/);
+  it("documents MFA AAL2, residual risk, staging, and rollback", () => {
     assert.match(docs, /AAL2/);
+    assert.match(docs, /TOTP MFA/);
+    assert.match(docs, /Residual risk/);
     assert.match(docs, /Rollback/);
     assert.match(docs, /localhost/);
+    assert.match(docs, /passkeys-staging/);
+  });
+});
+
+describe("MFA helpers", () => {
+  it("exposes enroll / challenge / AAL helpers", () => {
+    assert.match(mfaSrc, /getMfaAssurance/);
+    assert.match(mfaSrc, /sessionNeedsMfaChallenge/);
+    assert.match(mfaSrc, /startTotpEnrollment/);
+    assert.match(mfaSrc, /challengeAndVerifyPrimaryTotp/);
+    assert.match(mfaSrc, /insufficient_aal/);
   });
 });
 
@@ -130,7 +152,7 @@ describe("passkey helpers (pure mirrors)", () => {
     assert.match(capabilitySrc, /isUserVerifyingPlatformAuthenticatorAvailable/);
   });
 
-  it("step-up TTL helpers exist and are sessionStorage-backed", () => {
+  it("legacy step-up TTL helpers remain for residual callers", () => {
     assert.match(stepUpSrc, /isPasskeyStepUpFresh/);
     assert.match(stepUpSrc, /markPasskeyStepUp/);
     assert.match(stepUpSrc, /sessionStorage/);

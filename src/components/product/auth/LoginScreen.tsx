@@ -4,10 +4,12 @@ import { ArrowRight, Fingerprint, Flame } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { TotpChallengeForm } from "@/components/auth/TotpChallengeForm";
 import { AuthGlassShell } from "@/components/product/auth/AuthGlassShell";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/passkey-capability";
 import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
+import { getMfaAssurance, sessionNeedsMfaChallenge } from "@/lib/auth/mfa";
 import {
   DEFAULT_POST_LOGIN_PATH,
   isMiddlewareProtectedNextPath,
@@ -43,12 +45,51 @@ export function LoginScreen() {
   const [loginPhase, setLoginPhase] = useState<LoginPhase>("idle");
   const [redirectStalled, setRedirectStalled] = useState(false);
   const [capability, setCapability] = useState<PasskeyCapability | null>(null);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  /** Sync gate so redirect cannot race ahead of async AAL / MFA checks. */
+  const mfaGateReadyRef = useRef(authMode !== "supabase");
+  const [, bumpMfaGate] = useState(0);
   const busy = loginPhase !== "idle";
-  const redirecting = Boolean(user) && !loading && !redirectStalled;
+  const redirecting =
+    Boolean(user) && !loading && !redirectStalled && !mfaRequired && mfaGateReadyRef.current;
   const errorId = useId();
   const formRef = useRef<HTMLFormElement>(null);
   const redirectedRef = useRef(false);
   const hardNavRef = useRef(false);
+  const mfaBootstrappedRef = useRef(false);
+
+  function openMfaGate() {
+    mfaGateReadyRef.current = true;
+    bumpMfaGate((n) => n + 1);
+  }
+
+  function closeMfaGate() {
+    mfaGateReadyRef.current = false;
+    bumpMfaGate((n) => n + 1);
+  }
+
+  async function continueAfterPrimaryAuth(): Promise<void> {
+    closeMfaGate();
+    redirectedRef.current = false;
+    let needsChallenge = false;
+    if (authMode === "supabase") {
+      try {
+        const aal = await getMfaAssurance();
+        needsChallenge = sessionNeedsMfaChallenge(aal);
+      } catch {
+        /* proceed with existing session if AAL probe fails */
+      }
+    }
+    if (needsChallenge) {
+      setMfaRequired(true);
+      setLoginPhase("idle");
+      return;
+    }
+    setMfaRequired(false);
+    hardNavRef.current = true;
+    setLoginPhase("signing");
+    openMfaGate();
+  }
 
   useEffect(() => {
     if (!passkeysEnabled) return;
@@ -73,13 +114,47 @@ export function LoginScreen() {
   }, [authRecovery]);
 
   useEffect(() => {
+    if (authMode !== "supabase") {
+      mfaGateReadyRef.current = true;
+      return;
+    }
+    if (loading || !user || mfaRequired || mfaBootstrappedRef.current) return;
+    let cancelled = false;
+    mfaBootstrappedRef.current = true;
+    closeMfaGate();
+    void (async () => {
+      try {
+        const aal = await getMfaAssurance();
+        if (cancelled) return;
+        if (sessionNeedsMfaChallenge(aal)) {
+          setMfaRequired(true);
+          redirectedRef.current = false;
+          hardNavRef.current = false;
+          setLoginPhase("idle");
+          return;
+        }
+        openMfaGate();
+      } catch {
+        if (!cancelled) openMfaGate();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, user, authMode, mfaRequired]);
+
+  useEffect(() => {
     if (loading) return;
     if (!user) {
       redirectedRef.current = false;
       hardNavRef.current = false;
+      mfaBootstrappedRef.current = false;
       setRedirectStalled(false);
+      setMfaRequired(false);
+      mfaGateReadyRef.current = authMode !== "supabase";
       return;
     }
+    if (mfaRequired || !mfaGateReadyRef.current) return;
     if (redirectStalled) return;
     if (redirectedRef.current) return;
     redirectedRef.current = true;
@@ -96,7 +171,7 @@ export function LoginScreen() {
       router.replace(next);
     });
     console.log("[auth] Redirect completed", { next });
-  }, [loading, user, router, next, redirectStalled]);
+  }, [loading, user, router, next, redirectStalled, mfaRequired, authMode]);
 
   useEffect(() => {
     if (!redirecting) return undefined;
@@ -121,7 +196,7 @@ export function LoginScreen() {
   }, [loginPhase]);
 
   async function onPasskeySignIn() {
-    if (busy || redirecting || !passkeysEnabled) return;
+    if (busy || redirecting || mfaRequired || !passkeysEnabled) return;
     setError(null);
     setInfo(null);
     setRedirectStalled(false);
@@ -140,13 +215,12 @@ export function LoginScreen() {
       setError(r.error ?? "Could not sign in with a passkey. Try again or use email and password.");
       return;
     }
-    hardNavRef.current = true;
-    setLoginPhase("signing");
+    await continueAfterPrimaryAuth();
   }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (busy || redirecting) return;
+    if (busy || redirecting || mfaRequired) return;
     setError(null);
     setInfo(null);
     setRedirectStalled(false);
@@ -167,9 +241,7 @@ export function LoginScreen() {
       setError(r.error ?? "Could not sign in. Check your email and password, then try again.");
       return;
     }
-    hardNavRef.current = true;
-    setLoginPhase("signing");
-    // Redirect is owned by the effect above once `user` is set — avoids duplicate navigations.
+    await continueAfterPrimaryAuth();
   }
 
   const buttonLabel =
@@ -220,7 +292,30 @@ export function LoginScreen() {
           </p>
         ) : null}
 
-        {passkeysEnabled ? (
+        {mfaRequired && user ? (
+          <div className="mt-8 space-y-3">
+            <p className="text-sm font-semibold text-emerald-100/80">
+              Authenticator required for <span className="text-white">{user.email}</span>
+            </p>
+            <TotpChallengeForm
+              title="Enter the 6-digit code from your authenticator app"
+              submitLabel="Continue"
+              onVerified={() => {
+                setMfaRequired(false);
+                hardNavRef.current = true;
+                setLoginPhase("signing");
+                openMfaGate();
+              }}
+              onCancel={() => {
+                setMfaRequired(false);
+                setLoginPhase("idle");
+                void logout();
+              }}
+            />
+          </div>
+        ) : null}
+
+        {!mfaRequired && passkeysEnabled ? (
           <div className="mt-8 space-y-3">
             <button
               type="button"
@@ -250,6 +345,7 @@ export function LoginScreen() {
           </div>
         ) : null}
 
+        {!mfaRequired ? (
         <form
           ref={formRef}
           className={`space-y-4 ${passkeysEnabled ? "mt-4" : "mt-8"}`}
@@ -337,13 +433,16 @@ export function LoginScreen() {
             {!busy ? <ArrowRight size={18} className="transition group-hover:translate-x-0.5" /> : null}
           </button>
         </form>
+        ) : null}
 
+        {!mfaRequired ? (
         <p className="mt-8 text-center text-sm font-semibold text-zinc-400">
           New here?{" "}
           <Link href="/signup" className="font-black text-emerald-300 hover:text-white">
             Create an account
           </Link>
         </p>
+        ) : null}
       </div>
     </AuthGlassShell>
   );
