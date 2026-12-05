@@ -39,11 +39,14 @@ import {
   type RiskProfile,
 } from "@/lib/fire-premium-profile";
 import { TIER_CATALOG, TIER_DISPLAY } from "@/lib/fire-membership";
-import {
-  computeMembershipExpiryStatus,
-  membershipExpiryTone,
-} from "@/lib/membership-expiry-status";
+import { computeMembershipExpiryStatus } from "@/lib/membership-expiry-status";
 import { assertDisplayedPlanMatchesCanonical } from "@/lib/membership/canonical";
+import {
+  getProfileCardTheme,
+  profileCardCountdownTone,
+  resolveProfileCardThemePlan,
+  type ProfileCardTheme,
+} from "@/lib/profile-card-theme";
 
 const RISKS: { id: RiskProfile; label: string }[] = [
   { id: "conservative", label: "Conservative" },
@@ -68,6 +71,7 @@ function emptyLabel(value: string | null | undefined): string {
   return value?.trim() || "Not added";
 }
 
+/** Default emerald value card — used by Profile Summary (unchanged). */
 function ProfileValueCard({
   icon,
   label,
@@ -90,9 +94,32 @@ function ProfileValueCard({
   );
 }
 
+/** Themed value card for the membership hero profile card only. */
+function ThemedProfileValueCard({
+  icon,
+  label,
+  value,
+  theme,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string;
+  theme: ProfileCardTheme;
+}) {
+  return (
+    <div className={theme.valueCard}>
+      <div className="flex items-center gap-2">
+        <span className={theme.valueCardIconWrap}>{icon}</span>
+        <p className={theme.valueCardLabel}>{label}</p>
+      </div>
+      <p className={theme.valueCardValue}>{value}</p>
+    </div>
+  );
+}
+
 export function FireMyProfilePage() {
   const { user } = useProductAuth();
-  const { membership, syncServerEntitlement } = useFireMembership();
+  const { membership, entitlementLoading, syncServerEntitlement } = useFireMembership();
   const router = useRouter();
   const searchParams = useSearchParams();
   const editing = searchParams.get("edit") === "1";
@@ -150,6 +177,14 @@ export function FireMyProfilePage() {
     [membership.membershipExpiry, profile?.membershipExpiry],
   );
 
+  const themePlan = resolveProfileCardThemePlan({
+    entitlementUserId: membership.userId,
+    entitlementPlan: membership.plan,
+    entitlementLoading,
+    profilePlan: profile?.membershipPlan,
+  });
+
+  // Wait for profile + entitlement (or profile fallback) so Free theme never flashes incorrectly.
   if (!user || loadingProfile || (editing && profile && !draftProfile)) {
     return (
       <div className="flex min-h-[40vh] items-center justify-center text-base font-medium text-zinc-400">
@@ -175,6 +210,14 @@ export function FireMyProfilePage() {
     );
   }
 
+  if (themePlan == null) {
+    return (
+      <div className="flex min-h-[40vh] items-center justify-center text-base font-medium text-zinc-400">
+        Loading profile...
+      </div>
+    );
+  }
+
   const visibleProfile = editing ? draftProfile! : profile;
   const dialPresets = PHONE_DIAL_PRESETS.map((p) => p.value);
   const isCustomDial = !dialPresets.includes(visibleProfile.phoneDialCode);
@@ -191,21 +234,18 @@ export function FireMyProfilePage() {
     ? formatDate(expiryState.expiryIso)
     : "Not available";
   const remainingDays = expiryState.daysRemaining;
-  const expiryTone = membershipExpiryTone(expiryState.status);
-  const remainingTone =
-    expiryTone === "emerald"
-      ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-100"
-      : expiryTone === "amber"
-        ? "border-amber-400/40 bg-amber-500/15 text-amber-100"
-        : "border-red-400/45 bg-red-500/15 text-red-100";
   const membershipStatus =
     expiryState.status === "expired"
       ? "Membership expired"
       : expiryState.status === "expiring_soon"
         ? "Expiring soon"
-        : "Active membership";
-  // Display plan from MembershipService SOT (user_profiles); profile row must match.
-  const tier = membership.userId ? membership.plan : visibleProfile.membershipPlan;
+        : membership.status === "suspended"
+          ? "Membership suspended"
+          : "Active membership";
+  // Display plan from MembershipService SOT (user_profiles); themePlan already resolved above.
+  const tier = themePlan;
+  const cardTheme = getProfileCardTheme(tier);
+  const remainingTone = profileCardCountdownTone(expiryState.status, cardTheme);
   const avatar = displayAvatar(visibleProfile);
   const name = displayName(visibleProfile);
   const benefits = TIER_CATALOG[tier].bullets;
@@ -499,24 +539,27 @@ export function FireMyProfilePage() {
         </div>
       </header>
 
-      <section className="relative overflow-hidden rounded-[1.75rem] border border-emerald-500/20 bg-gradient-to-br from-emerald-500/[0.12] via-[#04140f]/95 to-[#020807] p-5 shadow-[0_28px_80px_rgba(0,0,0,0.55)] backdrop-blur-2xl sm:p-6 lg:p-7">
-        <div className="pointer-events-none absolute -left-24 top-0 h-72 w-72 rounded-full bg-lime-400/10 blur-3xl" aria-hidden />
-        <div className="pointer-events-none absolute right-0 top-0 h-48 w-48 rounded-full bg-emerald-400/10 blur-3xl" aria-hidden />
+      <section
+        data-profile-card-theme={cardTheme.id}
+        className={cardTheme.shell}
+      >
+        {cardTheme.glowA ? <div className={cardTheme.glowA} aria-hidden /> : null}
+        {cardTheme.glowB ? <div className={cardTheme.glowB} aria-hidden /> : null}
         <div className="relative z-10 flex flex-col gap-6 xl:flex-row xl:items-start xl:justify-between">
           <div className="flex min-w-0 flex-col gap-5 sm:flex-row sm:items-start">
-            <div className="relative aspect-square h-[112px] w-[112px] shrink-0 overflow-hidden rounded-full border border-emerald-300/30 bg-emerald-500/10 shadow-[0_0_42px_rgba(16,185,129,0.24)] ring-4 ring-emerald-500/10 lg:h-[140px] lg:w-[140px]">
+            <div className={cardTheme.photoRing}>
               {avatar ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={avatar} alt="" className="absolute inset-0 h-full w-full max-h-full max-w-full object-cover" />
               ) : (
-                <div className="grid h-full w-full place-items-center text-emerald-200">
+                <div className={cardTheme.photoPlaceholder}>
                   <UserRound size={48} strokeWidth={1.75} />
                 </div>
               )}
               <Link
                 href="/dashboard/profile?edit=1"
                 aria-label="Edit profile photo"
-                className="absolute bottom-1 right-1 grid h-10 w-10 place-items-center rounded-full border border-emerald-300/35 bg-emerald-500 text-emerald-950 shadow-lg transition hover:scale-105"
+                className={cardTheme.cameraButton}
               >
                 <Camera size={18} strokeWidth={2.5} />
               </Link>
@@ -524,27 +567,40 @@ export function FireMyProfilePage() {
 
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="min-w-0 break-words text-2xl font-black tracking-tight text-white sm:text-3xl">{name}</h2>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-emerald-100">
+                <h2 className={cardTheme.name}>{name}</h2>
+                <span className={cardTheme.verifiedBadge}>
                   <BadgeCheck size={14} strokeWidth={2.5} />
                   {user.emailVerified ? "Verified" : "Pending verify"}
                 </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-white shadow-lg ring-1 ring-white/10 bg-gradient-to-r ${TIER_DISPLAY[tier].accent}`}
-                >
-                  {tier === "elite" ? <Crown size={14} className="text-amber-200" /> : null}
-                  {tier === "premium" ? <Gem size={14} className="text-emerald-100" /> : null}
-                  {tier === "free" ? <Sparkles size={14} className="text-zinc-200" /> : null}
+                <span className={cardTheme.membershipBadge}>
+                  {tier === "elite" ? <Crown size={14} className={cardTheme.membershipBadgeIcon} /> : null}
+                  {tier === "premium" ? <Gem size={14} className={cardTheme.membershipBadgeIcon} /> : null}
+                  {tier === "free" ? <Sparkles size={14} className={cardTheme.membershipBadgeIcon} /> : null}
                   {TIER_DISPLAY[tier].label}
                 </span>
+                {membership.status === "suspended" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-rose-100">
+                    Suspended
+                  </span>
+                ) : null}
+                {tier !== "free" && expiryState.status === "expired" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-red-100">
+                    Expired
+                  </span>
+                ) : null}
+                {tier !== "free" && expiryState.status === "expiring_soon" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-amber-100">
+                    Expiring soon
+                  </span>
+                ) : null}
               </div>
-              <div className="mt-4 space-y-2 text-sm font-semibold text-emerald-50/82">
+              <div className={cardTheme.contact}>
                 <p className="flex min-w-0 items-center gap-2">
-                  <Mail size={16} className="shrink-0 text-emerald-300" aria-hidden />
+                  <Mail size={16} className={cardTheme.contactIcon} aria-hidden />
                   <span className="min-w-0 truncate">{user.email}</span>
                 </p>
                 <p className="flex items-center gap-2">
-                  <Phone size={16} className="shrink-0 text-emerald-300" aria-hidden />
+                  <Phone size={16} className={cardTheme.contactIcon} aria-hidden />
                   {hasStoredPhone ? phoneFormatted : "Phone not added"}
                 </p>
               </div>
@@ -560,20 +616,28 @@ export function FireMyProfilePage() {
                     Membership countdown
                   </p>
                   <p className="mt-2 text-2xl font-black tracking-tight tabular-nums">
-                    {expiryState.status === "expired"
-                      ? "EXPIRED"
-                      : `${remainingDays} Days Remaining`}
+                    {membership.status === "suspended"
+                      ? "SUSPENDED"
+                      : expiryState.status === "expired"
+                        ? "EXPIRED"
+                        : `${remainingDays} Days Remaining`}
                   </p>
                   <p className="mt-1 text-sm font-semibold opacity-85">
-                    {expiryState.status === "expired" ? "Membership Expired" : `Renews on ${expiryLabel}`}
+                    {membership.status === "suspended"
+                      ? "Membership Suspended"
+                      : expiryState.status === "expired"
+                        ? "Membership Expired"
+                        : `Renews on ${expiryLabel}`}
                   </p>
                 </div>
-                {remainingDays < 30 ? <ShieldCheck size={24} className="shrink-0" aria-hidden /> : null}
+                {membership.status === "suspended" || remainingDays < 30 ? (
+                  <ShieldCheck size={24} className="shrink-0" aria-hidden />
+                ) : null}
               </div>
             </div>
-            <ProfileValueCard icon={<Hash size={16} />} label="FIRE Nepal ID" value={fireNepalId} />
-            <ProfileValueCard icon={<CalendarDays size={16} />} label="Joined Date" value={joinedLabel} />
-            <ProfileValueCard icon={<Timer size={16} />} label="Expiry Date" value={expiryLabel} />
+            <ThemedProfileValueCard theme={cardTheme} icon={<Hash size={16} />} label="FIRE Nepal ID" value={fireNepalId} />
+            <ThemedProfileValueCard theme={cardTheme} icon={<CalendarDays size={16} />} label="Joined Date" value={joinedLabel} />
+            <ThemedProfileValueCard theme={cardTheme} icon={<Timer size={16} />} label="Expiry Date" value={expiryLabel} />
           </div>
         </div>
       </section>
