@@ -14,6 +14,8 @@ import {
   loadPendingSignupAvatar,
   savePendingSignupAvatar,
 } from "@/lib/pending-signup-avatar";
+import { isPasskeyUserCancellation, mapPasskeyError } from "@/lib/auth/passkey-errors";
+import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
 import { canCallProtectedUserApis, isAuthSurfacePath, sessionFromSignInIsReady } from "@/lib/auth-session-gate";
 import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
 import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
@@ -53,6 +55,8 @@ type ProductAuthContextValue = {
   authMode: "supabase" | "legacy";
   refreshSession: () => Promise<void>;
   login: (email: string, password: string, rememberMe?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  /** Discoverable WebAuthn passkey sign-in (feature-flagged). */
+  loginWithPasskey: (rememberMe?: boolean) => Promise<{ ok: boolean; error?: string; cancelled?: boolean }>;
   signup: (
     name: string,
     email: string,
@@ -74,6 +78,10 @@ type LoginResult = { ok: true } | { ok: false; error: string };
 
 const ProductAuthContext = createContext<ProductAuthContextValue | null>(null);
 const LOGIN_TIMEOUT_MS = 12_000;
+/** WebAuthn ceremonies wait on the user — do not reuse the short password timeout. */
+const PASSKEY_LOGIN_TIMEOUT_MS = 90_000;
+
+type PasskeyLoginResult = { ok: true } | { ok: false; error: string; cancelled?: boolean };
 
 function mapSupabaseUser(u: User): ProductAuthUser {
   const meta = u.user_metadata as Record<string, unknown> | undefined;
@@ -136,9 +144,9 @@ class AuthRequestTimeoutError extends Error {
   }
 }
 
-function withAuthTimeout<T>(promise: Promise<T>): Promise<T> {
+function withAuthTimeout<T>(promise: Promise<T>, ms = LOGIN_TIMEOUT_MS): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new AuthRequestTimeoutError()), LOGIN_TIMEOUT_MS);
+    const timeout = window.setTimeout(() => reject(new AuthRequestTimeoutError()), ms);
     promise
       .then(resolve)
       .catch(reject)
@@ -190,6 +198,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
   const [isAdmin, setIsAdmin] = useState(false);
   const [isNepseHubAdmin, setIsNepseHubAdmin] = useState(false);
   const loginInFlightRef = useRef<Promise<LoginResult> | null>(null);
+  const passkeyLoginInFlightRef = useRef<Promise<PasskeyLoginResult> | null>(null);
   const authMode: "supabase" | "legacy" = isSupabaseConfigured() ? "supabase" : "legacy";
 
   const refreshSession = useCallback(async () => {
@@ -392,7 +401,13 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           console.log("[auth] Auth response", {
             hasUser: Boolean(data.user),
             hasSession: Boolean(data.session),
-            error: error ? { code: (error as { code?: string }).code, status: error.status, message: error.message } : null,
+            error: error
+              ? {
+                  code: (error as { code?: string }).code,
+                  status: (error as { status?: number }).status,
+                  message: error.message,
+                }
+              : null,
           });
           if (error) {
             console.error("[auth] Authentication error", error);
@@ -480,6 +495,96 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       return await loginRequest;
     } finally {
       if (loginInFlightRef.current === loginRequest) loginInFlightRef.current = null;
+    }
+  }, []);
+
+  const loginWithPasskey = useCallback(async (rememberMe = true): Promise<PasskeyLoginResult> => {
+    if (passkeyLoginInFlightRef.current) return passkeyLoginInFlightRef.current;
+
+    const passkeyRequest = (async (): Promise<PasskeyLoginResult> => {
+      if (!isPasskeysFeatureEnabled()) {
+        return { ok: false, error: "Passkey sign-in is not enabled yet. Use email and password." };
+      }
+      if (!isSupabaseConfigured()) {
+        return { ok: false, error: "Cloud authentication is required for passkeys. Use email and password." };
+      }
+
+      try {
+        console.log("[auth] Auth request started", { mode: "supabase-passkey", rememberMe });
+        setSupabaseAuthRememberMe(rememberMe);
+        const sb = getSupabaseBrowserClient();
+        const { data, error } = await withAuthTimeout(sb.auth.signInWithPasskey(), PASSKEY_LOGIN_TIMEOUT_MS);
+        console.log("[auth] Auth response", {
+          mode: "supabase-passkey",
+          hasUser: Boolean(data?.user),
+          hasSession: Boolean(data?.session),
+          error: error
+            ? {
+                code: (error as { code?: string }).code,
+                status: (error as { status?: number }).status,
+                message: error.message,
+              }
+            : null,
+        });
+        if (error) {
+          if (isPasskeyUserCancellation(error)) {
+            return { ok: false, error: mapPasskeyError(error, "sign-in"), cancelled: true };
+          }
+          console.error("[auth] Authentication error", error);
+          return { ok: false, error: mapPasskeyError(error, "sign-in") };
+        }
+        let session: Session | null = data.session ?? null;
+        if (!sessionFromSignInIsReady(session)) {
+          const current = await sb.auth.getSession();
+          if (current.error) throw current.error;
+          session = current.data.session;
+        }
+        if (!sessionFromSignInIsReady(session)) {
+          const refreshed = await sb.auth.refreshSession();
+          if (refreshed.error) throw refreshed.error;
+          session = refreshed.data.session;
+        }
+        const authUser = session?.user ?? data.user;
+        if (!authUser || !session) {
+          console.error("[auth] Authentication error", "Passkey sign-in did not create a session.");
+          return { ok: false, error: "Sign-in succeeded but no session was created. Please try again." };
+        }
+        if (consumeAuthCookieWriteRejection()) {
+          console.error("[auth] Authentication error", "oversized auth cookie write refused");
+          clearSupabaseAuthTokenCookiesInBrowser();
+          clearProductAuthSession();
+          setUser(null);
+          try {
+            await sb.auth.signOut({ scope: "local" });
+          } catch {
+            /* ignore */
+          }
+          return {
+            ok: false,
+            error:
+              "Sign-in was blocked because the authentication session is too large for browser cookies. Clear website data for firenepal.com, ensure the account profile photo is not stored in auth metadata, then try again.",
+          };
+        }
+        console.log("[auth] Session created", { userId: authUser.id, expiresAt: session.expires_at ?? null, mode: "passkey" });
+        const pu = mapSupabaseUser(authUser);
+        setUser(pu);
+        setLoading(false);
+        saveProductAuthSession({ version: 1, user: pu, accessToken: "mock" }, { persistent: rememberMe });
+        return { ok: true };
+      } catch (e) {
+        if (isPasskeyUserCancellation(e)) {
+          return { ok: false, error: mapPasskeyError(e, "sign-in"), cancelled: true };
+        }
+        console.error("[auth] Authentication error", e);
+        return { ok: false, error: mapPasskeyError(e, "sign-in") };
+      }
+    })();
+
+    passkeyLoginInFlightRef.current = passkeyRequest;
+    try {
+      return await passkeyRequest;
+    } finally {
+      if (passkeyLoginInFlightRef.current === passkeyRequest) passkeyLoginInFlightRef.current = null;
     }
   }, []);
 
@@ -711,12 +816,27 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
       authMode,
       refreshSession,
       login,
+      loginWithPasskey,
       signup,
       verifyEmail,
       resendVerification,
       logout,
     }),
-    [user, loading, authReady, isAdmin, isNepseHubAdmin, authMode, refreshSession, login, signup, verifyEmail, resendVerification, logout],
+    [
+      user,
+      loading,
+      authReady,
+      isAdmin,
+      isNepseHubAdmin,
+      authMode,
+      refreshSession,
+      login,
+      loginWithPasskey,
+      signup,
+      verifyEmail,
+      resendVerification,
+      logout,
+    ],
   );
 
   return <ProductAuthContext.Provider value={value}>{children}</ProductAuthContext.Provider>;

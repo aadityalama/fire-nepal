@@ -2,7 +2,6 @@
 
 import {
   Fingerprint,
-  KeyRound,
   LogOut as LogOutIcon,
   MonitorSmartphone,
   Shield,
@@ -11,6 +10,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { PasskeysSecuritySection } from "@/components/dashboard/PasskeysSecuritySection";
+import { TotpMfaSecuritySection } from "@/components/dashboard/TotpMfaSecuritySection";
 import { EncryptionBadge, ProtectedDashboardLabel, SecureSessionPill } from "@/components/security/SecurityUi";
 import { SecurityAlertCards } from "@/components/security/SecurityAlertCards";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
@@ -145,20 +146,12 @@ export function FireSecurityDashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-6 backdrop-blur-xl">
-          <h2 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">Two-factor (2FA)</h2>
-          <p className="mt-3 text-sm text-zinc-400">
-            TOTP / passkeys placeholder. Enable will require authenticator app or hardware key in production.
-          </p>
-          <button
-            type="button"
-            disabled
-            className="mt-4 w-full rounded-xl border border-white/10 bg-white/5 py-3 text-sm font-black text-zinc-500"
-          >
-            Enable 2FA (coming soon)
-          </button>
+        <div id="totp-mfa" className="min-w-0">
+          <TotpMfaSecuritySection />
         </div>
       </div>
+
+      <PasskeysSecuritySection />
 
       <div className="rounded-2xl border border-white/10 bg-[#04140f]/80 p-6 backdrop-blur-xl">
         <h2 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">Change password</h2>

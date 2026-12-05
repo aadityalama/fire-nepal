@@ -58,6 +58,12 @@ describe("auth login performance regressions", () => {
     assert.doesNotMatch(loginScreen, /Checking your session…/);
     assert.doesNotMatch(loginScreen, /router\.prefetch\(next\)/);
   });
+
+  it("passkey login reuses hard-nav + session-ready gates when feature is present", () => {
+    assert.match(authCtx, /loginWithPasskey/);
+    assert.match(loginScreen, /hardNavRef/);
+    assert.match(browserClient, /isPasskeysFeatureEnabled/);
+  });
 });
 
 describe("auth-session-gate pure behavior", () => {

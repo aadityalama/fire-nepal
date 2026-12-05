@@ -3,7 +3,7 @@ import { FireSecurityDashboardPage } from "@/components/dashboard/FireSecurityDa
 
 export const metadata: Metadata = {
   title: "Security | FIRE Nepal Dashboard",
-  description: "Sessions, verification, passwords, and trust controls for your FIRE Nepal workspace.",
+  description: "Sessions, verification, passwords, Face ID / passkeys, and trust controls for your FIRE Nepal workspace.",
 };
 
 export default function DashboardSecurityPage() {

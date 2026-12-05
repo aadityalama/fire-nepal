@@ -184,15 +184,23 @@ minimum_password_length = 6
 # are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
 password_requirements = ""
 
-# Configure passkey sign-ins.
+# Configure passkey sign-ins (Supabase Auth beta).
+# Keep disabled until you intentionally enable local Auth passkeys for testing.
+# App UI is also gated by NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED (default off).
+# Production hosted Auth (Dashboard → Authentication → Passkeys) must use:
+#   rp_display_name = "FIRE Nepal"
+#   rp_id = "firenepal.com"
+#   rp_origins = ["https://firenepal.com", "https://www.firenepal.com"]
+# Do NOT add *.vercel.app wildcards to production origins.
 # [auth.passkey]
 # enabled = false
 
-# Configure WebAuthn relying party settings (required when passkey is enabled).
+# Local WebAuthn relying party (required when passkey is enabled locally).
+# Use localhost + http://localhost:3000 — do not mix 127.0.0.1 as RP ID.
 # [auth.webauthn]
-# rp_display_name = "Supabase"
+# rp_display_name = "FIRE Nepal"
 # rp_id = "localhost"
-# rp_origins = ["http://127.0.0.1:3000"]
+# rp_origins = ["http://localhost:3000"]
 
 [auth.rate_limit]
 # Number of emails that can be sent per hour. Requires auth.email.smtp to be enabled.
