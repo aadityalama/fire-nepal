@@ -3,7 +3,8 @@
 **Do not change production Auth, DNS, Vercel Production env, or merge without owner approval.**  
 **Do not create a second Supabase project** (Free Plan project limit). Use the existing FIRE Nepal Auth project only.
 
-Read the isolation audit first: [`passkeys-existing-project-isolation.md`](./passkeys-existing-project-isolation.md).
+Read the isolation audit first: [`passkeys-existing-project-isolation.md`](./passkeys-existing-project-isolation.md).  
+**Owner click-path checklist:** [`passkeys-controlled-enablement-checklist.md`](./passkeys-controlled-enablement-checklist.md).
 
 ## Goal
 
