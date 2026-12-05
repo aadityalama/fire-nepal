@@ -39,6 +39,10 @@ rp_origins = ["http://localhost:3000"]
 3. FIRE Nepal never stores biometric images, fingerprints, or device PINs — only Auth public-key metadata.
 4. **Vercel Preview** (`*.vercel.app`) cannot share production RP ID `firenepal.com`. Do not weaken RP validation or add wildcard production origins.
 
+### Hardening phase status (blocked)
+
+See [`passkeys-security-hardening.md`](./passkeys-security-hardening.md). Native Auth **cannot** enforce step-up for users **without** existing MFA. Shipping TOTP UI as a prerequisite would still leave stolen AAL1 JWTs able to call Auth register/delete before MFA exists. **Do not enable production Passkeys** until Auth provides server enforcement for that case.
+
 ## Isolated testing strategy
 
 1. Local: enable Auth passkeys with `rp_id=localhost`, origins `http://localhost:3000`, set `NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED=true`.
