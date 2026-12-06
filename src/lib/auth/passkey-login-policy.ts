@@ -134,14 +134,33 @@ export function parseAmrEntries(raw: unknown): TrustedAmrEntry[] {
  * Callers MUST only use this on tokens already validated by Supabase Auth
  * (`getUser()` / Auth assurance APIs). Never trust a client-supplied JWT string alone.
  */
+/** Base64url → UTF-8 without Node `Buffer` (safe in client bundles). */
+function decodeBase64UrlUtf8(segment: string): string {
+  const b64 = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+  const padded = b64 + pad;
+  if (typeof atob === "function") {
+    const binary = atob(padded);
+    if (typeof TextDecoder === "function") {
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+    return binary;
+  }
+  // Node test path: prefer globalThis.Buffer without a static `Buffer` identifier
+  // (keeps client webpack from injecting a Buffer polyfill dependency).
+  const Buf = (globalThis as { Buffer?: { from(data: string, enc: string): { toString(enc: string): string } } })
+    .Buffer;
+  if (Buf) return Buf.from(segment, "base64url").toString("utf8");
+  throw new Error("No base64 decoder available");
+}
+
 export function readClaimsFromValidatedAccessToken(accessToken: string): TrustedSessionClaims {
   const parts = accessToken.split(".");
   if (parts.length < 2) return {};
   try {
-    const json =
-      typeof atob === "function"
-        ? atob(parts[1]!.replace(/-/g, "+").replace(/_/g, "/"))
-        : Buffer.from(parts[1]!, "base64url").toString("utf8");
+    const json = decodeBase64UrlUtf8(parts[1]!);
     const payload = JSON.parse(json) as Record<string, unknown>;
     const aalRaw = payload.aal;
     const aal = aalRaw === "aal1" || aalRaw === "aal2" ? aalRaw : null;
