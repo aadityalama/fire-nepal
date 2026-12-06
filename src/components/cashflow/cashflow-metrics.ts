@@ -6,7 +6,6 @@ import {
   entryMonthlyAmount as entryMonthlyAmountAsOf,
   sumActualIncomeForMonth,
   sumIncomeEntriesForMonth as sumIncomeEntriesForMonthAsOf,
-  sumLegacyIncome,
   sumVisibleIncomeSourcesForMonth as sumVisibleIncomeSourcesForMonthAsOf,
 } from "@/lib/cashflow/actual-income";
 

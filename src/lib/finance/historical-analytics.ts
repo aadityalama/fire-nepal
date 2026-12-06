@@ -228,11 +228,13 @@ export function resolveHistoricalRange(
   }
 }
 
-/** Received month for an income entry (alias kept for existing tests/callers). */
+/**
+ * Received month for an income entry — always from `entry.date` (never createdAt/updatedAt).
+ * Alias kept for existing tests/callers.
+ */
 export function incomeEntryStartMonth(entry: IncomeEntry): MonthKey {
   const received = incomeEntryReceivedMonth(entry);
   if (received) return received;
-  if (entry.createdAt && /^\d{4}-\d{2}/.test(entry.createdAt)) return entry.createdAt.slice(0, 7);
   return currentMonthKey();
 }
 

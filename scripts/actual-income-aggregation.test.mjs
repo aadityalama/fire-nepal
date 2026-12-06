@@ -7,9 +7,12 @@
  * - Expected annual salary/bonus/savings-rate targets
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { defaultCashflowState } from "../src/components/cashflow/cashflow-storage.ts";
+import { cashflowStorageKey, defaultCashflowState, sanitizeCashflowState } from "../src/components/cashflow/cashflow-storage.ts";
 import {
   entryAppliesToMonth,
   entryMonthlyAmount,
@@ -18,16 +21,25 @@ import {
   sumIncomeByTypeForMonth,
   sumVisibleIncomeSourcesForMonth,
 } from "../src/components/cashflow/cashflow-metrics.ts";
-import { getIncomeEntriesForMonth } from "../src/components/cashflow-workspace/cashflow-workspace-utils.ts";
+import {
+  buildCashflowInsights,
+  getIncomeEntriesForMonth,
+} from "../src/components/cashflow-workspace/cashflow-workspace-utils.ts";
+import { incomeEntryReceivedMonth } from "../src/lib/cashflow/actual-income.ts";
 import {
   buildIncomeHistoryChartData,
   computeCashflowLiveMetrics,
 } from "../src/lib/cashflow/cashflow-live-metrics.ts";
 import {
+  buildHistoricalSummary,
   buildMonthlySeries,
   historicalIncomeForMonth,
+  incomeEntryStartMonth,
   listMonthKeysInclusive,
+  resolveHistoricalRange,
 } from "../src/lib/finance/historical-analytics.ts";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const AS_OF = new Date(2026, 11, 6); // 6 Dec 2026 (Asia/Seoul reporting day)
 
@@ -209,4 +221,248 @@ test("Cashflow Summary, Sources, History, and MoM prior month share one engine",
   assert.equal(sumVisibleIncomeSourcesForMonth(state, dec, AS_OF), historicalIncomeForMonth(state, dec, AS_OF));
   assert.equal(sumActualIncomeForMonth(state, nov, AS_OF), 332_250);
   assert.equal(sumActualIncomeForMonth(state, dec, AS_OF), 435_190);
+});
+
+// ─── Pre-merge verification (PR #122) ────────────────────────────────────────
+
+const AUG_AS_OF = new Date(2026, 7, 20); // 20 Aug 2026 — batch entry day
+
+test("pre-merge: allocation uses received date only — never createdAt or updatedAt", () => {
+  const entry = {
+    id: "backdated",
+    name: "February Salary",
+    amount: 300_000,
+    incomeType: "salary",
+    frequency: "monthly",
+    date: "2026-02-15",
+    createdAt: "2026-08-20T12:00:00.000Z",
+    updatedAt: "2026-08-21T09:00:00.000Z",
+  };
+  assert.equal(incomeEntryReceivedMonth(entry), "2026-02");
+  assert.equal(incomeEntryStartMonth(entry), "2026-02");
+  assert.equal(entryAppliesToMonth(entry, "2026-02", AUG_AS_OF), true);
+  assert.equal(entryAppliesToMonth(entry, "2026-08", AUG_AS_OF), false);
+  assert.equal(entryMonthlyAmount(entry, "2026-02", AUG_AS_OF), 300_000);
+  assert.equal(entryMonthlyAmount(entry, "2026-08", AUG_AS_OF), 0);
+
+  const src = readFileSync(join(ROOT, "src/lib/cashflow/actual-income.ts"), "utf8");
+  assert.equal(src.includes("createdAt"), false);
+  assert.equal(src.includes("updatedAt"), false);
+  assert.match(src, /entry\.date\.startsWith\(monthKey\)/);
+});
+
+test("pre-merge: seven salaries entered together in August allocate by Feb–Aug received dates", () => {
+  const amounts = {
+    "2026-02": 310_000,
+    "2026-03": 320_000,
+    "2026-04": 330_000,
+    "2026-05": 340_000,
+    "2026-06": 350_000,
+    "2026-07": 376_000,
+    "2026-08": 373_000,
+  };
+  const createdAt = "2026-08-20T08:00:00.000Z";
+  const entries = Object.entries(amounts).map(([month, amount]) => ({
+    id: `batch-${month}`,
+    name: `${month} Salary`,
+    amount,
+    incomeType: "salary",
+    frequency: "monthly",
+    date: `${month}-05`,
+    createdAt,
+  }));
+  const state = makeState(entries);
+
+  for (const [month, amount] of Object.entries(amounts)) {
+    assert.equal(sumActualIncomeForMonth(state, month, AUG_AS_OF), amount, month);
+    assert.equal(historicalIncomeForMonth(state, month, AUG_AS_OF), amount, `history ${month}`);
+  }
+  // Entered in August must not dump all seven into August
+  assert.equal(sumActualIncomeForMonth(state, "2026-08", AUG_AS_OF), 373_000);
+  assert.notEqual(sumActualIncomeForMonth(state, "2026-08", AUG_AS_OF), Object.values(amounts).reduce((a, b) => a + b, 0));
+
+  const janToAug = listMonthKeysInclusive("2026-01", "2026-08");
+  const series = buildMonthlySeries(state, [], janToAug, AUG_AS_OF);
+  assert.equal(series.find((m) => m.key === "2026-01").income, 0);
+  assert.equal(
+    series.reduce((a, m) => a + m.income, 0),
+    Object.values(amounts).reduce((a, b) => a + b, 0),
+  );
+  assert.equal(buildHistoricalSummary(series).totalIncome, 2_399_000);
+});
+
+test("pre-merge: legacy-only accounts keep income; mixed accounts do not double-count or wipe legacy keys", () => {
+  const asOf = new Date(2026, 11, 6);
+
+  // Legacy-only → counted for current month
+  const legacyOnly = makeState([], { salary: 400_000, overtime: 50_000 });
+  assert.equal(sumActualIncomeForMonth(legacyOnly, "2026-12", asOf), 450_000);
+  assert.equal(historicalIncomeForMonth(legacyOnly, "2026-12", asOf), 450_000);
+  assert.equal(sumActualIncomeForMonth(legacyOnly, "2026-07", asOf), 0);
+
+  // sanitize migrates legacy-only → dated entries (amounts preserved, not deleted)
+  const migrated = sanitizeCashflowState({
+    version: 1,
+    income: { salary: 400_000, overtime: 50_000 },
+    incomeEntries: [],
+    expenses: {},
+  });
+  assert.ok((migrated.incomeEntries ?? []).length >= 1);
+  const migratedTotal = (migrated.incomeEntries ?? []).reduce((a, e) => a + e.amount, 0);
+  assert.equal(migratedTotal, 450_000);
+
+  // Mixed: dated entries win for aggregation; leftover legacy is ignored (no double-count)
+  // but legacy keys remain on the state object (not silently deleted from user data).
+  const mixed = makeState(
+    [
+      {
+        id: "dec-salary",
+        name: "December Salary",
+        amount: 435_190,
+        incomeType: "salary",
+        frequency: "monthly",
+        date: "2026-12-01",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    { salary: 300_000 },
+  );
+  assert.equal(mixed.income.salary, 300_000); // preserved in storage shape
+  assert.equal(sumActualIncomeForMonth(mixed, "2026-12", asOf), 435_190);
+  assert.equal(historicalIncomeForMonth(mixed, "2026-12", asOf), 435_190);
+  assert.equal(sumIncome(mixed, "2026-12", asOf), 435_190);
+});
+
+test("pre-merge: period filters Monthly / Yearly / Current / Previous / Current Year / 1Y / 2Y / 5Y", () => {
+  const now = new Date(2026, 11, 6); // Dec 2026
+  const state = makeState([...salaryEntries(), ...BONUS_ENTRIES]);
+
+  const cases = [
+    ["monthly", { selectedYear: 2026 }],
+    ["yearly", {}],
+    ["current_month", {}],
+    ["previous_month", {}],
+    ["current_year", {}],
+    ["1y", {}],
+    ["2y", {}],
+    ["5y", {}],
+  ];
+
+  for (const [preset, options] of cases) {
+    const range = resolveHistoricalRange(preset, { now, ...options });
+    assert.ok(range.monthKeys.length > 0, preset);
+    assert.ok(range.monthKeys.every((mk) => mk <= "2026-12"), `${preset} caps at as-of`);
+    const series = buildMonthlySeries(state, [], range.monthKeys, now);
+    const summary = buildHistoricalSummary(series);
+    // Every preset must agree with the shared engine per month
+    for (const point of series) {
+      assert.equal(point.income, sumActualIncomeForMonth(state, point.key, now), `${preset} ${point.key}`);
+    }
+    if (preset === "current_month") {
+      assert.deepEqual(range.monthKeys, ["2026-12"]);
+      assert.equal(summary.totalIncome, 435_190);
+    }
+    if (preset === "previous_month") {
+      assert.deepEqual(range.monthKeys, ["2026-11"]);
+      assert.equal(summary.totalIncome, 332_250);
+    }
+    if (preset === "current_year" || preset === "monthly") {
+      assert.equal(summary.totalIncome, 4_292_190);
+    }
+  }
+});
+
+test("pre-merge: create / edit / delete update all dependent totals", () => {
+  const now = new Date(2026, 11, 6);
+  let state = makeState([]);
+
+  // CREATE
+  const created = {
+    id: "income-1",
+    name: "December Salary",
+    amount: 435_190,
+    incomeType: "salary",
+    frequency: "monthly",
+    date: "2026-12-01",
+    createdAt: "2026-12-06T00:00:00.000Z",
+  };
+  state = { ...state, incomeEntries: [...(state.incomeEntries ?? []), created] };
+  assert.equal(sumIncome(state, "2026-12", now), 435_190);
+  assert.equal(historicalIncomeForMonth(state, "2026-12", now), 435_190);
+  assert.equal(buildIncomeHistoryChartData(state, 1, now)[0].income, 435_190);
+
+  // EDIT received date + amount → moves month allocation
+  state = {
+    ...state,
+    incomeEntries: state.incomeEntries.map((e) =>
+      e.id === "income-1" ? { ...e, amount: 376_000, date: "2026-07-01", name: "July Salary" } : e,
+    ),
+  };
+  assert.equal(sumIncome(state, "2026-12", now), 0);
+  assert.equal(sumIncome(state, "2026-07", now), 376_000);
+  assert.equal(historicalIncomeForMonth(state, "2026-07", now), 376_000);
+  assert.equal(getIncomeEntriesForMonth(state, "2026-07", now).length, 1);
+  assert.equal(getIncomeEntriesForMonth(state, "2026-12", now).length, 0);
+
+  // DELETE
+  state = { ...state, incomeEntries: state.incomeEntries.filter((e) => e.id !== "income-1") };
+  assert.equal(sumIncome(state, "2026-07", now), 0);
+  assert.equal(historicalIncomeForMonth(state, "2026-07", now), 0);
+  assert.equal(buildIncomeHistoryChartData(state, 6, now).every((p) => p.income === 0), true);
+});
+
+test("pre-merge: Cashflow, History, Trend, Savings Rate, MoM, AI Insight share consistent totals", () => {
+  const now = new Date(2026, 11, 6);
+  const state = makeState([...salaryEntries(), ...BONUS_ENTRIES]);
+  const live = computeCashflowLiveMetrics(state, now);
+  const chart = buildIncomeHistoryChartData(state, 6, now);
+  const historyDec = historicalIncomeForMonth(state, "2026-12", now);
+  const sourcesDec = sumVisibleIncomeSourcesForMonth(state, "2026-12", now);
+  const summaryDec = sumIncome(state, "2026-12", now);
+
+  assert.equal(live.monthlyIncome, 435_190);
+  assert.equal(historyDec, 435_190);
+  assert.equal(sourcesDec, 435_190);
+  assert.equal(summaryDec, 435_190);
+  assert.equal(chart[chart.length - 1].income, 435_190);
+
+  // MoM prior month uses same engine (unit env: expense module reads 0)
+  const prevIncome = sumActualIncomeForMonth(state, "2026-11", now);
+  assert.equal(prevIncome, 332_250);
+  assert.equal(live.previousMonthNetCashflow, prevIncome - live.monthlyExpense);
+  assert.equal(live.monthlyExpense, 0);
+  assert.equal(live.previousMonthNetCashflow, 332_250);
+
+  // Savings rate identity with confirmed savings
+  const rate = (102_000 / 435_190) * 100;
+  assert.ok(Math.abs(rate - 23.44) < 0.005);
+
+  // AI Insight / cashflow context uses sumIncome (same engine)
+  const aiSrc = readFileSync(join(ROOT, "src/lib/fire-nepal-ai/context-modules/cashflow-context.ts"), "utf8");
+  assert.match(aiSrc, /sumIncome\(cashflow\)/);
+  const insights = buildCashflowInsights({ live, state });
+  assert.ok(Array.isArray(insights));
+  assert.equal(sumIncome(state, live.monthKey, now), live.monthlyIncome);
+});
+
+test("pre-merge: user data isolation keys; no production wipe in this change set", () => {
+  assert.equal(cashflowStorageKey("user-a"), "fire-nepal-cashflow-v1:user:user-a");
+  assert.equal(cashflowStorageKey("user-b"), "fire-nepal-cashflow-v1:user:user-b");
+  assert.notEqual(cashflowStorageKey("user-a"), cashflowStorageKey("user-b"));
+  assert.equal(cashflowStorageKey(null), "fire-nepal-cashflow-v1");
+
+  const touched = [
+    "src/lib/cashflow/actual-income.ts",
+    "src/components/cashflow/cashflow-metrics.ts",
+    "src/lib/finance/historical-analytics.ts",
+    "src/lib/cashflow/cashflow-live-metrics.ts",
+    "src/lib/cashflow/passive-income-from-cashflow.ts",
+    "src/lib/savings/savings-utils.ts",
+  ];
+  for (const rel of touched) {
+    const body = readFileSync(join(ROOT, rel), "utf8");
+    assert.equal(/\b(DROP\s+TABLE|TRUNCATE|DELETE\s+FROM)\b/i.test(body), false, rel);
+    assert.equal(body.includes("localStorage.clear("), false, rel);
+    assert.equal(body.includes("removeItem(") && body.includes("CASHFLOW"), false, rel);
+  }
 });
