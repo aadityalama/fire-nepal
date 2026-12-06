@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { formatNpr } from "@/components/expense-workspace/expense-workspace-utils";
 import { useHistoricalFinanceData } from "@/hooks/useHistoricalFinanceData";
+import { sumActualIncomeBySourceForMonths } from "@/lib/cashflow/actual-income";
 import {
   buildHistoricalSummary,
   buildMonthlySeries,
@@ -13,7 +14,6 @@ import {
   buildYearlySeries,
   chartGranularityForPreset,
   expenseCategoryBreakdownForMonths,
-  historicalIncomeBySourceForMonth,
   resolveHistoricalRange,
   yearOverYearComparison,
   type HistoricalMonthPoint,
@@ -233,20 +233,8 @@ export function HistoricalFinanceDashboard() {
   );
   const incomeSources = useMemo(() => {
     if (!dataset) return [];
-    const map = new Map<string, { source: ReturnType<typeof historicalIncomeBySourceForMonth>[number]["source"]; label: string; amount: number }>();
-    for (const mk of range.monthKeys) {
-      for (const item of historicalIncomeBySourceForMonth(dataset.cashflow, mk, now)) {
-        const prev = map.get(item.source);
-        map.set(item.source, {
-          source: item.source,
-          label: item.label,
-          amount: (prev?.amount ?? 0) + item.amount,
-        });
-      }
-    }
-    return Array.from(map.values())
-      .filter((i) => i.amount > 0)
-      .sort((a, b) => b.amount - a.amount);
+    // Same actual-income dataset as KPI totals — category sum must equal Total Income.
+    return sumActualIncomeBySourceForMonths(dataset.cashflow, range.monthKeys, now);
   }, [dataset, range.monthKeys, now]);
 
   const yoy = useMemo(() => yearOverYearComparison(years), [years]);

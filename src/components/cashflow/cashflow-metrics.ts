@@ -12,6 +12,7 @@ import {
 export {
   actualIncomeMonthKey,
   incomeEntryReceivedMonth,
+  sumActualIncomeBySourceForMonths,
   sumActualIncomeForMonth,
   sumActualIncomeForMonths,
   sumIncomeByTypeForMonth,

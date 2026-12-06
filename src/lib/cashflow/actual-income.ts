@@ -13,7 +13,12 @@
  */
 
 import type { CashflowDashboardState, IncomeEntry } from "@/components/cashflow/types";
-import type { IncomeFrequency } from "@/lib/cashflow/income-types";
+import {
+  CASHFLOW_INCOME_TYPES,
+  normalizeIncomeType,
+  type CashflowIncomeTypeId,
+  type IncomeFrequency,
+} from "@/lib/cashflow/income-types";
 
 function finiteNonNeg(n: number | undefined): number {
   if (typeof n !== "number" || !Number.isFinite(n)) return 0;
@@ -137,10 +142,56 @@ export function sumIncomeByTypeForMonth(
   incomeType: IncomeEntry["incomeType"],
   asOf: Date = new Date(),
 ): number {
+  const canonical = normalizeIncomeType(incomeType);
   return (state.incomeEntries ?? []).reduce((acc, entry) => {
-    if (entry.incomeType !== incomeType) return acc;
+    if (normalizeIncomeType(entry.incomeType) !== canonical) return acc;
     return acc + entryMonthlyAmount(entry, monthKey, asOf);
   }, 0);
+}
+
+export type ActualIncomeSourceBreakdownItem = {
+  source: CashflowIncomeTypeId | "legacy";
+  label: string;
+  amount: number;
+};
+
+/**
+ * Category breakdown for a reporting window using the same actual-income engine
+ * as totals. Hides zero categories. Sum of amounts always equals
+ * `sumActualIncomeForMonths` for the same inputs (when no legacy-only path).
+ */
+export function sumActualIncomeBySourceForMonths(
+  state: CashflowDashboardState,
+  monthKeys: string[],
+  asOf: Date = new Date(),
+): ActualIncomeSourceBreakdownItem[] {
+  const bySource = new Map<CashflowIncomeTypeId | "legacy", number>();
+  const entries = state.incomeEntries ?? [];
+
+  for (const monthKey of monthKeys) {
+    for (const entry of entries) {
+      const amount = entryMonthlyAmount(entry, monthKey, asOf);
+      if (amount <= 0) continue;
+      const source = normalizeIncomeType(entry.incomeType);
+      bySource.set(source, (bySource.get(source) ?? 0) + amount);
+    }
+    if (entries.length === 0 && monthKey === actualIncomeMonthKey(asOf)) {
+      const legacy = sumActualIncomeForMonth(state, monthKey, asOf);
+      if (legacy > 0) bySource.set("legacy", (bySource.get("legacy") ?? 0) + legacy);
+    }
+  }
+
+  return Array.from(bySource.entries())
+    .map(([source, amount]) => ({
+      source,
+      label:
+        source === "legacy"
+          ? "Legacy income"
+          : (CASHFLOW_INCOME_TYPES.find((t) => t.id === source)?.label ?? source),
+      amount,
+    }))
+    .filter((item) => item.amount > 0)
+    .sort((a, b) => b.amount - a.amount);
 }
 
 export function sumActualIncomeForMonths(

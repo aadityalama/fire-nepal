@@ -12,7 +12,11 @@ import {
   sumActualIncomeForMonth,
 } from "@/components/cashflow/cashflow-metrics";
 import type { CashflowDashboardState, IncomeEntry } from "@/components/cashflow/types";
-import { CASHFLOW_INCOME_TYPES, type CashflowIncomeTypeId } from "@/lib/cashflow/income-types";
+import {
+  CASHFLOW_INCOME_TYPES,
+  normalizeIncomeType,
+  type CashflowIncomeTypeId,
+} from "@/lib/cashflow/income-types";
 import {
   FINANCE_CATEGORY_IDS,
   getFinanceCategoryLabel,
@@ -312,7 +316,9 @@ export function historicalIncomeBySourceForMonth(
   for (const entry of entries) {
     const amount = entryMonthlyAmount(entry, monthKey, now);
     if (amount <= 0) continue;
-    bySource.set(entry.incomeType, (bySource.get(entry.incomeType) ?? 0) + amount);
+    // Canonical type only — never derive from name/icon/amount.
+    const source = normalizeIncomeType(entry.incomeType);
+    bySource.set(source, (bySource.get(source) ?? 0) + amount);
   }
   if (entries.length === 0 && monthKey === toMonthKey(now)) {
     const legacy = sumActualIncomeForMonth(state, monthKey, now);
@@ -327,6 +333,7 @@ export function historicalIncomeBySourceForMonth(
           : (CASHFLOW_INCOME_TYPES.find((t) => t.id === source)?.label ?? source),
       amount,
     }))
+    .filter((item) => item.amount > 0)
     .sort((a, b) => b.amount - a.amount);
 }
 
