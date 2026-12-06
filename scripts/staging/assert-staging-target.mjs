@@ -64,7 +64,11 @@ export function assertStagingTarget(env = process.env, opts = {}) {
   const stagingService = trim(env.STAGING_SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE_KEY);
   const stagingDbUrl = trim(env.STAGING_SUPABASE_DB_URL || env.SUPABASE_DB_URL);
   const stagingRef = trim(env.STAGING_SUPABASE_PROJECT_REF).toLowerCase();
-  const productionRef = trim(env.FIRE_NEPAL_PRODUCTION_SUPABASE_REF).toLowerCase();
+  /** Known production project ref (public identifier, not a secret). */
+  const DEFAULT_PRODUCTION_REF = "mnxxcewvgnohsavojdzu";
+  const productionRef = (
+    trim(env.FIRE_NEPAL_PRODUCTION_SUPABASE_REF) || DEFAULT_PRODUCTION_REF
+  ).toLowerCase();
   const productionUrl = trim(env.FIRE_NEPAL_PRODUCTION_SUPABASE_URL);
 
   if (!stagingUrl) errors.push("STAGING_SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) is required.");
@@ -78,11 +82,7 @@ export function assertStagingTarget(env = process.env, opts = {}) {
       "STAGING_SUPABASE_PROJECT_REF is required (Dashboard → Project Settings → General → Reference ID).",
     );
   }
-  if (!productionRef && !productionUrl) {
-    errors.push(
-      "Set FIRE_NEPAL_PRODUCTION_SUPABASE_REF (or FIRE_NEPAL_PRODUCTION_SUPABASE_URL) so this script can refuse production.",
-    );
-  }
+  // productionRef always has a default blocklist value.
 
   const urlRef = parseSupabaseProjectRef(stagingUrl);
   const dbHost = parseDbUrlHost(stagingDbUrl);

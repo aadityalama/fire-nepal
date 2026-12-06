@@ -26,26 +26,21 @@ Staging `public` has **no tables/views** → apply repo migrations to staging DB
 | Payments | No production payment webhooks pointed at Preview; membership proofs stay on staging storage |
 | Data | Do **not** dump/restore production DB into staging |
 
-## Exact env file (create locally — do not commit)
+## Exact env file (MacBook — do not commit)
 
-Create `.env.local` (or export in shell) with **staging values only**:
+Use a **separate** gitignored file. Do **not** overwrite `.env.local`.
+
+Full MacBook steps: [`passkeys-staging-macbook-setup.md`](./passkeys-staging-macbook-setup.md)
 
 ```bash
-FIRE_NEPAL_DB_TARGET=staging
-STAGING_SUPABASE_PROJECT_REF=YOUR_STAGING_PROJECT_REF
-STAGING_SUPABASE_URL=https://YOUR_STAGING_PROJECT_REF.supabase.co
-STAGING_SUPABASE_ANON_KEY=YOUR_STAGING_ANON_OR_PUBLISHABLE_KEY
-STAGING_SUPABASE_SERVICE_ROLE_KEY=YOUR_STAGING_SERVICE_ROLE_KEY
-STAGING_SUPABASE_DB_URL=postgresql://postgres.YOUR_STAGING_PROJECT_REF:URL_ENCODED_PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres
-FIRE_NEPAL_PRODUCTION_SUPABASE_REF=YOUR_PRODUCTION_PROJECT_REF
+cp .env.staging.local.example .env.staging.local
+chmod 600 .env.staging.local
 ```
 
-Optional hard fails for side effects in the same shell/file:
+Fill staging-only values in `.env.staging.local`. Production blocklist default:
 
 ```bash
-FAIL_IF_RESEND_CONFIGURED=1
-FAIL_IF_ADMIN_NOTIFICATION_EMAIL=1
-FAIL_IF_CRON_SECRET_CONFIGURED=1
+FIRE_NEPAL_PRODUCTION_SUPABASE_REF=mnxxcewvgnohsavojdzu
 ```
 
 Get DB URL: Staging Supabase → **Project Settings → Database → Connection string (URI)**. Percent-encode special characters in the password.
@@ -55,15 +50,17 @@ Get DB URL: Staging Supabase → **Project Settings → Database → Connection 
 From repo root on `cursor/passkey-auth-d5f1`:
 
 ```bash
-node scripts/verify-staging-schema-ready.mjs
+npm run audit:staging-migrations
+npm run verify:staging-schema
+npm run dry-run:staging-schema
 ```
 
-Expected: Auth health OK; probe tables mostly **Missing**; prints `READY` and does **not** push.
+Expected: audit passed; Auth health OK; dry-run lists migrations; **nothing applied**.
 
-## Exact command to apply schema (only after verify passes + your approval)
+## Exact command to apply schema (only after verify + dry-run pass + your approval)
 
 ```bash
-FIRE_NEPAL_DB_TARGET=staging CONFIRM_STAGING_SCHEMA_PUSH=I_UNDERSTAND_STAGING_ONLY node scripts/push-staging-schema.mjs
+FIRE_NEPAL_DB_TARGET=staging CONFIRM_STAGING_SCHEMA_PUSH=I_UNDERSTAND_STAGING_ONLY npm run db:push:staging
 ```
 
 This runs `supabase db push --db-url <staging>` for all `supabase/migrations/*.sql` (~86 files).  
@@ -86,10 +83,10 @@ Expect `user_profiles` (and related probes) **Present**. Then on the Preview hos
 
 | Blocker | Action required from you |
 | --- | --- |
-| No staging credentials in the agent VM | Paste staging URL / anon / service role / DB URI into a local `.env.local` **or** approve binding staging secrets for this agent — **do not paste production secrets** |
-| Production project ref unknown here | Set `FIRE_NEPAL_PRODUCTION_SUPABASE_REF` so push scripts can refuse production |
-| Confirm Preview isolation | Confirm the five Preview env vars point at **staging** Supabase only; Production env unchanged |
-| Explicit apply approval | Reply that staging schema push is approved after verify passes |
+| No staging credentials in the agent VM | Create `.env.staging.local` on your MacBook (see macbook setup doc). Do not paste secrets in chat. |
+| Production blocklist | Default `mnxxcewvgnohsavojdzu` is baked into staging guards |
+| Confirm Preview isolation | Confirm branch Preview env points at **staging** only; Production unchanged |
+| Explicit apply approval | Reply that staging schema push is approved after audit + verify + dry-run pass |
 
 ## Rollback (staging schema only)
 

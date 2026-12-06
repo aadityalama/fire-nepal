@@ -23,13 +23,21 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
-import { getRepoRoot, loadDotEnvLocal } from "./load-dotenv-local.mjs";
+import { getRepoRoot } from "./load-dotenv-local.mjs";
+import { getStagingEnvPath, loadDotEnvStaging } from "./load-dotenv-staging.mjs";
 import {
   assertStagingTarget,
   printAssertResult,
 } from "./staging/assert-staging-target.mjs";
 
-loadDotEnvLocal();
+const stagingEnv = loadDotEnvStaging();
+if (!stagingEnv.loaded) {
+  console.error(`FAIL  Missing ${getStagingEnvPath()}`);
+  console.error("      Create it from .env.staging.local.example (never overwrite .env.local).");
+  console.error("      See docs/auth/passkeys-staging-macbook-setup.md");
+  process.exit(1);
+}
+console.log(`OK    Loaded staging env file (secrets not printed)`);
 
 const root = getRepoRoot();
 const migrationsDir = join(root, "supabase", "migrations");

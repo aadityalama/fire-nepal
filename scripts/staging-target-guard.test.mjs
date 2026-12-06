@@ -46,6 +46,19 @@ describe("assertStagingTarget", () => {
     assert.equal(r.ok, false);
   });
 
+  it("refuses default production ref mnxxcewvgnohsavojdzu when used as staging", () => {
+    const r = assertStagingTarget({
+      ...base,
+      STAGING_SUPABASE_PROJECT_REF: "mnxxcewvgnohsavojdzu",
+      STAGING_SUPABASE_URL: "https://mnxxcewvgnohsavojdzu.supabase.co",
+      STAGING_SUPABASE_DB_URL:
+        "postgresql://postgres.mnxxcewvgnohsavojdzu:secret@db.mnxxcewvgnohsavojdzu.supabase.co:5432/postgres",
+      // omit override so default production blocklist applies
+      FIRE_NEPAL_PRODUCTION_SUPABASE_REF: "",
+    });
+    assert.equal(r.ok, false);
+  });
+
   it("requires confirm token for push", () => {
     const r = assertStagingTarget(base, { requireConfirmPush: true });
     assert.equal(r.ok, false);

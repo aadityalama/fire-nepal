@@ -24,7 +24,7 @@ const migrationFiles = [
   "supabase/migrations/20260804120000_cashflow_snapshots_ensure.sql",
   "supabase/migrations/20260801143000_finance_savings_workspace_ensure.sql",
   "scripts/ensure-finance-insurance-policies-production.sql",
-  "supabase/migrations/20260807120000_user_module_snapshots.sql",
+  "supabase/migrations/20260807120100_user_module_snapshots.sql",
   "supabase/migrations/20260806120000_group_members_persist_names.sql",
   "supabase/migrations/20260729120000_finance_budget_notes.sql",
   "supabase/migrations/20260708190000_finance_budget_records.sql",

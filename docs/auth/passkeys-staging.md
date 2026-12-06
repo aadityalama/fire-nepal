@@ -5,7 +5,8 @@ If a **separate staging Supabase project** is available, prefer it for Passkeys/
 
 Read the isolation audit first: [`passkeys-existing-project-isolation.md`](./passkeys-existing-project-isolation.md).  
 **Owner click-path checklist:** [`passkeys-controlled-enablement-checklist.md`](./passkeys-controlled-enablement-checklist.md).  
-**Staging schema (empty public → migrations):** [`passkeys-staging-schema.md`](./passkeys-staging-schema.md).
+**Staging schema (empty public → migrations):** [`passkeys-staging-schema.md`](./passkeys-staging-schema.md).  
+**MacBook staging env file setup:** [`passkeys-staging-macbook-setup.md`](./passkeys-staging-macbook-setup.md).
 
 ## Goal
 

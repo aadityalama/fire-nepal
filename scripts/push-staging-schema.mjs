@@ -17,13 +17,18 @@ import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
-import { getRepoRoot, loadDotEnvLocal } from "./load-dotenv-local.mjs";
+import { getRepoRoot } from "./load-dotenv-local.mjs";
+import { getStagingEnvPath, loadDotEnvStaging } from "./load-dotenv-staging.mjs";
 import {
   assertStagingTarget,
   printAssertResult,
 } from "./staging/assert-staging-target.mjs";
 
-loadDotEnvLocal();
+const stagingEnv = loadDotEnvStaging();
+if (!stagingEnv.loaded) {
+  console.error(`FAIL  Missing ${getStagingEnvPath()} — refusing push.`);
+  process.exit(1);
+}
 
 process.env.SUPABASE_CLI_DISABLE_TELEMETRY = process.env.SUPABASE_CLI_DISABLE_TELEMETRY ?? "1";
 process.env.DO_NOT_TRACK = process.env.DO_NOT_TRACK ?? "1";
