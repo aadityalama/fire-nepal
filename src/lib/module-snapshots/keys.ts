@@ -10,6 +10,7 @@ export const MODULE_SNAPSHOT_KEYS = [
   "family_hub",
   "financial_intel_rollups",
   "emergency_fund",
+  "insurance_family",
 ] as const;
 
 export type ModuleSnapshotKey = (typeof MODULE_SNAPSHOT_KEYS)[number];

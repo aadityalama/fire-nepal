@@ -648,8 +648,8 @@ export function InsuranceWorkspaceDashboard() {
         profile={family}
         budgetLines={budget.lines}
         onClose={() => setFamilySheetOpen(false)}
-        onSave={(next) => {
-          saveFamily(next);
+        onSave={async (next) => {
+          await saveFamily(next);
           appToast.success("Family profile saved.", { id: "insurance-family-save" });
         }}
       />

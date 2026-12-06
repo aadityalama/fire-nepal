@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { loadCashflowState, defaultCashflowState } from "@/components/cashflow/cashflow-storage";
 import { CASHFLOW_EXTERNAL_SYNC_EVENT } from "@/components/cashflow/portfolio-dividend-sync";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
+import { useCloudDocumentState } from "@/hooks/useCloudDocumentState";
 import { fetchBudgetRecords } from "@/lib/budget/budget-api";
 import type { BudgetRecord } from "@/lib/budget/types";
 import {
@@ -22,8 +23,11 @@ import {
   type StableIncomeBasis,
 } from "@/lib/insurance/insurance-income-basis";
 import {
+  clearInsuranceFamilyProfileLocal,
+  defaultInsuranceFamilyProfile,
   loadInsuranceFamilyProfile,
-  saveInsuranceFamilyProfile,
+  sanitizeInsuranceFamilyProfile,
+  saveInsuranceFamilyProfileLocal,
   type InsuranceFamilyProfile,
 } from "@/lib/insurance/insurance-family-profile";
 
@@ -34,8 +38,9 @@ export type InsuranceEngineV2Inputs = {
   budgetRecords: BudgetRecord[];
   tick: number;
   recalculate: () => void;
-  /** Persist family profile and refresh recommendations. */
-  saveFamily: (next: InsuranceFamilyProfile) => InsuranceFamilyProfile;
+  /** Persist family profile (Supabase when signed in) and refresh recommendations. */
+  saveFamily: (next: InsuranceFamilyProfile) => Promise<InsuranceFamilyProfile>;
+  familyHydrated: boolean;
 };
 
 /**
@@ -49,17 +54,44 @@ export function useInsuranceEngineV2Inputs(): InsuranceEngineV2Inputs {
   const [tick, setTick] = useState(0);
   const [budgetRecords, setBudgetRecords] = useState<BudgetRecord[]>([]);
 
+  const {
+    state: family,
+    setState: setFamily,
+    hydrated: familyHydrated,
+    persistNow,
+  } = useCloudDocumentState<InsuranceFamilyProfile>({
+    moduleKey: "insurance_family",
+    getDefault: defaultInsuranceFamilyProfile,
+    sanitize: sanitizeInsuranceFamilyProfile,
+    loadLocal: () => loadInsuranceFamilyProfile(uid),
+    saveLocal: (next) => {
+      saveInsuranceFamilyProfileLocal(next, uid, { emitSync: false });
+    },
+    clearLocal: () => clearInsuranceFamilyProfileLocal(uid),
+    saveDebounceMs: 500,
+  });
+
   const recalculate = useCallback(() => {
     setTick((n) => n + 1);
   }, []);
 
   const saveFamily = useCallback(
-    (next: InsuranceFamilyProfile) => {
-      const saved = saveInsuranceFamilyProfile(next, uid);
+    async (next: InsuranceFamilyProfile) => {
+      const stamped = sanitizeInsuranceFamilyProfile({
+        ...next,
+        confirmed: true,
+        confirmedContinuingExpenses: true,
+        updatedAt: new Date().toISOString(),
+      });
+      setFamily(stamped);
+      const saved = await persistNow(stamped);
       setTick((n) => n + 1);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(INSURANCE_MODULE_SYNC_EVENT));
+      }
       return saved;
     },
-    [uid],
+    [persistNow, setFamily],
   );
 
   useEffect(() => {
@@ -98,11 +130,6 @@ export function useInsuranceEngineV2Inputs(): InsuranceEngineV2Inputs {
     };
   }, [recalculate]);
 
-  const family = useMemo(() => {
-    void tick;
-    return loadInsuranceFamilyProfile(uid);
-  }, [tick, uid]);
-
   const income = useMemo(() => {
     void tick;
     try {
@@ -126,5 +153,6 @@ export function useInsuranceEngineV2Inputs(): InsuranceEngineV2Inputs {
     tick,
     recalculate,
     saveFamily,
+    familyHydrated,
   };
 }

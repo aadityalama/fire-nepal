@@ -126,24 +126,50 @@ export function loadInsuranceFamilyProfile(userId?: string | null): InsuranceFam
   }
 }
 
-export function saveInsuranceFamilyProfile(
+export function saveInsuranceFamilyProfileLocal(
   profile: InsuranceFamilyProfile,
   userId?: string | null,
+  options?: { emitSync?: boolean },
 ): InsuranceFamilyProfile {
   const next = sanitizeInsuranceFamilyProfile({
     ...profile,
-    confirmed: true,
-    updatedAt: new Date().toISOString(),
+    updatedAt: typeof profile.updatedAt === "string" ? profile.updatedAt : new Date().toISOString(),
   });
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(insuranceFamilyProfileStorageKey(userId), JSON.stringify(next));
-      window.dispatchEvent(new Event(INSURANCE_MODULE_SYNC_EVENT));
+      if (options?.emitSync !== false) {
+        window.dispatchEvent(new Event(INSURANCE_MODULE_SYNC_EVENT));
+      }
     } catch {
       /* ignore quota */
     }
   }
   return next;
+}
+
+/** @deprecated Prefer cloud-backed save via useInsuranceEngineV2Inputs.saveFamily */
+export function saveInsuranceFamilyProfile(
+  profile: InsuranceFamilyProfile,
+  userId?: string | null,
+): InsuranceFamilyProfile {
+  return saveInsuranceFamilyProfileLocal(
+    {
+      ...profile,
+      confirmed: true,
+      updatedAt: new Date().toISOString(),
+    },
+    userId,
+  );
+}
+
+export function clearInsuranceFamilyProfileLocal(userId?: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(insuranceFamilyProfileStorageKey(userId));
+  } catch {
+    /* ignore */
+  }
 }
 
 export function totalDependents(profile: InsuranceFamilyProfile): number {

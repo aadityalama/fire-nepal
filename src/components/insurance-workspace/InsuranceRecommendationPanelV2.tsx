@@ -17,12 +17,12 @@ function MetricTile({ label, value, hint }: { label: string; value: string; hint
   );
 }
 
-function needOrIncomplete(need: number | null, incomplete: boolean): string {
-  if (incomplete || need == null) return "Assessment Incomplete";
+function needOrStatus(need: number | null, incomplete: boolean, core = false): string {
+  if (incomplete || need == null) return core ? "Assessment Incomplete" : "Assessment Needed";
   return formatNprCompact(need);
 }
 
-function gapOrIncomplete(gap: number | null, incomplete: boolean): string {
+function gapOrDash(gap: number | null, incomplete: boolean): string {
   if (incomplete || gap == null) return "—";
   return formatNprCompact(gap);
 }
@@ -51,6 +51,15 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
   const scoreLabel =
     recommendation.protectionScorePct == null ? "—" : `${recommendation.protectionScorePct}%`;
 
+  const lifeAdequacy =
+    life && !life.incomplete && life.fillPct != null ? `${life.fillPct}% adequate` : null;
+
+  const affordabilityReady =
+    recommendation.affordability.stableIncomeMonthlyNpr != null ||
+    recommendation.affordability.currentMonthlyRecurringNpr > 0;
+
+  const advancedNeeded = [health, ci, disability].some((p) => p?.incomplete);
+
   return (
     <>
       <section className="relative overflow-hidden rounded-[1.75rem] border border-emerald-200/15 bg-gradient-to-br from-emerald-500/24 via-emerald-950/88 to-[#03110d] p-5 shadow-[0_28px_90px_-48px_rgba(16,185,129,0.65)] sm:p-6">
@@ -69,9 +78,11 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
               {scoreLabel}
             </p>
             <p className="mt-3 max-w-md text-sm font-semibold leading-relaxed text-emerald-50/85">
-              {recommendation.assessmentIncomplete
-                ? "Assessment Incomplete — confirm Family Profile, Budget continuing expenses, and medical assumptions."
-                : "Pillar-weighted protection fill across Life, Health, Critical Illness, and Disability."}
+              {recommendation.protectionScorePct == null
+                ? "Save Family Profile (dependents + protection years) and keep Budget Planner essentials to unlock Life cover and an overall score."
+                : advancedNeeded
+                  ? "Overall score uses available pillars. Open Advanced Settings for Health, CI, or Disability."
+                  : "Pillar-weighted protection fill across Life, Health, Critical Illness, and Disability."}
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300/25 bg-emerald-400/10 px-3 py-1.5 text-xs font-black text-lime-100">
@@ -89,7 +100,7 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
           </div>
           <div className="mx-auto sm:mx-0">
             <SavingsRingProgress
-              pct={recommendation.protectionScorePct ?? 0}
+              pct={recommendation.protectionScorePct}
               label="Protection"
               sublabel={recommendation.protectionBadge}
               size={148}
@@ -121,23 +132,41 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
       <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-4 lg:gap-3">
         <MetricTile
           label="Life cover need"
-          value={needOrIncomplete(recommendation.lifeNeedNpr, Boolean(life?.incomplete))}
-          hint={`Gap ${gapOrIncomplete(recommendation.lifeGapNpr, Boolean(life?.incomplete))} · Have ${formatNprCompact(life?.existingNpr ?? 0)}`}
+          value={needOrStatus(recommendation.lifeNeedNpr, Boolean(life?.incomplete), true)}
+          hint={
+            life?.incomplete
+              ? "Save dependents + protection years"
+              : `Have ${formatNprCompact(life?.existingNpr ?? 0)} · Gap ${gapOrDash(recommendation.lifeGapNpr, false)}${
+                  lifeAdequacy ? ` · ${lifeAdequacy}` : ""
+                }`
+          }
         />
         <MetricTile
           label="Health cover need"
-          value={needOrIncomplete(recommendation.healthNeedNpr, Boolean(health?.incomplete))}
-          hint={`Gap ${gapOrIncomplete(recommendation.healthGapNpr, Boolean(health?.incomplete))} · Have ${formatNprCompact(health?.existingNpr ?? 0)}`}
+          value={needOrStatus(recommendation.healthNeedNpr, Boolean(health?.incomplete))}
+          hint={
+            health?.incomplete
+              ? "Advanced Settings · medical need"
+              : `Gap ${gapOrDash(recommendation.healthGapNpr, false)} · Have ${formatNprCompact(health?.existingNpr ?? 0)}`
+          }
         />
         <MetricTile
           label="Critical illness"
-          value={needOrIncomplete(recommendation.criticalNeedNpr, Boolean(ci?.incomplete))}
-          hint={`Gap ${gapOrIncomplete(recommendation.criticalGapNpr, Boolean(ci?.incomplete))} · Have ${formatNprCompact(ci?.existingNpr ?? 0)}`}
+          value={needOrStatus(recommendation.criticalNeedNpr, Boolean(ci?.incomplete))}
+          hint={
+            ci?.incomplete
+              ? "Advanced Settings · recovery & treatment"
+              : `Gap ${gapOrDash(recommendation.criticalGapNpr, false)} · Have ${formatNprCompact(ci?.existingNpr ?? 0)}`
+          }
         />
         <MetricTile
           label="Disability protection"
-          value={needOrIncomplete(recommendation.disabilityNeedNpr, Boolean(disability?.incomplete))}
-          hint={`Gap ${gapOrIncomplete(recommendation.disabilityGapNpr, Boolean(disability?.incomplete))}`}
+          value={needOrStatus(recommendation.disabilityNeedNpr, Boolean(disability?.incomplete))}
+          hint={
+            disability?.incomplete
+              ? "Advanced Settings · disability months"
+              : `Gap ${gapOrDash(recommendation.disabilityGapNpr, false)}`
+          }
         />
       </section>
 
@@ -147,34 +176,42 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
             <Wallet size={15} />
             <p className="text-[11px] font-black uppercase tracking-[0.16em]">Premium affordability</p>
           </div>
-          <p className="mt-2 text-xl font-black tracking-[-0.04em] text-white">
-            {formatRs(recommendation.affordability.currentMonthlyRecurringNpr)}
-            <span className="ml-1 text-xs font-bold text-emerald-100/45">/ mo recurring</span>
-          </p>
-          <p className="mt-2 text-xs font-semibold text-emerald-100/50">
-            Annual recurring {formatRs(recommendation.affordability.currentAnnualRecurringNpr)}
-            {recommendation.affordability.oneTimePremiumsNpr > 0
-              ? ` · One-time ${formatRs(recommendation.affordability.oneTimePremiumsNpr)} (separate)`
-              : ""}
-          </p>
-          <p className="mt-1 text-xs font-semibold text-emerald-100/45">
-            Premium / income{" "}
-            {recommendation.affordability.premiumToIncomeRatioPct == null
-              ? "—"
-              : `${recommendation.affordability.premiumToIncomeRatioPct}%`}
-            {recommendation.affordability.userInsuranceBudgetMonthlyNpr != null
-              ? ` · Budget ${formatRs(recommendation.affordability.userInsuranceBudgetMonthlyNpr)}/mo`
-              : ""}
-            {recommendation.affordability.availableAdditionalBudgetMonthlyNpr != null
-              ? ` · Available +${formatRs(recommendation.affordability.availableAdditionalBudgetMonthlyNpr)}`
-              : ""}
-          </p>
+          {affordabilityReady ? (
+            <>
+              <p className="mt-2 text-xl font-black tracking-[-0.04em] text-white">
+                {formatRs(recommendation.affordability.currentMonthlyRecurringNpr)}
+                <span className="ml-1 text-xs font-bold text-emerald-100/45">/ mo recurring</span>
+              </p>
+              <p className="mt-2 text-xs font-semibold text-emerald-100/50">
+                Annual recurring {formatRs(recommendation.affordability.currentAnnualRecurringNpr)}
+                {recommendation.affordability.oneTimePremiumsNpr > 0
+                  ? ` · One-time ${formatRs(recommendation.affordability.oneTimePremiumsNpr)} (separate)`
+                  : ""}
+              </p>
+              <p className="mt-1 text-xs font-semibold text-emerald-100/45">
+                Premium / income{" "}
+                {recommendation.affordability.premiumToIncomeRatioPct == null
+                  ? "—"
+                  : `${recommendation.affordability.premiumToIncomeRatioPct}%`}
+                {recommendation.affordability.userInsuranceBudgetMonthlyNpr != null
+                  ? ` · Budget ${formatRs(recommendation.affordability.userInsuranceBudgetMonthlyNpr)}/mo`
+                  : ""}
+                {recommendation.affordability.availableAdditionalBudgetMonthlyNpr != null
+                  ? ` · Available +${formatRs(recommendation.affordability.availableAdditionalBudgetMonthlyNpr)}`
+                  : ""}
+              </p>
+            </>
+          ) : (
+            <p className="mt-3 text-sm font-semibold text-emerald-100/55">
+              Add Cashflow income or active policies to show affordability automatically.
+            </p>
+          )}
           <p className="mt-2 text-[10px] font-semibold text-emerald-100/40">{recommendation.affordability.note}</p>
         </div>
         <div className={`${glassCard} p-4`}>
           <div className="flex items-center gap-2 text-emerald-100/50">
             <ShieldCheck size={15} />
-            <p className="text-[11px] font-black uppercase tracking-[0.16em]">Pillar fill</p>
+            <p className="text-[11px] font-black uppercase tracking-[0.16em]">Pillar scores</p>
           </div>
           <div className="mt-3 space-y-2">
             {recommendation.pillars.map((p) => (
@@ -183,7 +220,13 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
                   {p.label} ({Math.round(p.baseWeight * 100)}%)
                 </span>
                 <span className="font-black text-white">
-                  {p.incomplete ? "Incomplete" : p.fillPct == null ? "—" : `${p.fillPct}%`}
+                  {p.incomplete
+                    ? p.id === "life"
+                      ? "Incomplete"
+                      : "Assessment Needed"
+                    : p.fillPct == null
+                      ? "—"
+                      : `${p.fillPct}%`}
                 </span>
               </div>
             ))}
@@ -211,7 +254,9 @@ export function InsuranceRecommendationPanelV2({ recommendation, onEditFamily, o
         </ul>
         {recommendation.incompleteReasons.length > 0 ? (
           <div className="mt-3 rounded-2xl border border-amber-300/25 bg-amber-400/10 px-3.5 py-3 text-xs font-semibold text-amber-50/90">
-            <p className="font-black uppercase tracking-[0.12em]">Assessment Incomplete</p>
+            <p className="font-black uppercase tracking-[0.12em]">
+              {recommendation.assessmentIncomplete ? "Core assessment incomplete" : "Optional pillars"}
+            </p>
             <ul className="mt-2 list-disc space-y-1 pl-4">
               {recommendation.incompleteReasons.slice(0, 8).map((r) => (
                 <li key={r}>{r}</li>

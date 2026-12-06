@@ -210,14 +210,24 @@ test("missing family profile yields Assessment Incomplete — not zero dependent
   assert.ok(rec.incompleteReasons.some((r) => /Family Profile|family profile/i.test(r)));
 });
 
-test("health incomplete without medical assumption — no invented fixed need", () => {
+test("health incomplete without medical assumption — no invented fixed need; Life still scores", () => {
   const income = computeStableIncomeBasis(defaultCashflowState());
-  const family = confirmedFamily({ estimatedAnnualMedicalNeedNpr: null });
+  const family = confirmedFamily({
+    estimatedAnnualMedicalNeedNpr: null,
+    recoveryMonths: null,
+    disabilityMonths: null,
+    uncoveredTreatmentCostNpr: null,
+  });
   const records = [budget({ id: "rent", amountNpr: 50_000 }), budget({ id: "food", amountNpr: 30_000 })];
   const budgetBasis = computeInsuranceBudgetBasis(records, family);
   const rec = computeInsuranceRecommendationV2({ policies: [], income, budget: budgetBasis, family });
   assert.equal(rec.healthNeedNpr, null);
   assert.ok(rec.pillars.find((p) => p.id === "health")?.incomplete);
+  assert.equal(rec.lifeNeedNpr, 80_000 * 12 * 10);
+  assert.equal(rec.assessmentIncomplete, false);
+  assert.equal(typeof rec.protectionScorePct, "number");
+  assert.ok(rec.pillars.find((p) => p.id === "critical_illness")?.incomplete);
+  assert.ok(rec.pillars.find((p) => p.id === "disability")?.incomplete);
 });
 
 test("existing life cover reduces gap; premium normalization separates one-time", () => {
@@ -390,4 +400,37 @@ test("pre-merge: family profile storage keys are isolated per authenticated user
   assert.equal(dirty.dependentChildren, 3);
   assert.equal(dirty.protectionYears, 10);
   assert.deepEqual(dirty.continuingExpenseRecordIds, ["ok", "keep"]);
+});
+
+test("UX: Life calculates from essentials without continuingConfirmed or advanced settings", () => {
+  const income = computeStableIncomeBasis(defaultCashflowState());
+  const family = {
+    ...confirmedFamily({
+      confirmedContinuingExpenses: false,
+      continuingExpenseRecordIds: [],
+      estimatedAnnualMedicalNeedNpr: null,
+      recoveryMonths: null,
+      disabilityMonths: null,
+      uncoveredTreatmentCostNpr: null,
+      confirmedSurvivorIncomeMonthlyNpr: null,
+    }),
+  };
+  const records = [
+    budget({ id: "rent", amountNpr: 50_000, category: "Rent" }),
+    budget({ id: "food", amountNpr: 30_000, category: "Food" }),
+  ];
+  const budgetBasis = computeInsuranceBudgetBasis(records, family);
+  assert.ok((budgetBasis.essentialMonthlyNpr ?? 0) > 0 || (budgetBasis.continuingMonthlyNpr ?? 0) > 0);
+  const rec = computeInsuranceRecommendationV2({ policies: [], income, budget: budgetBasis, family });
+  assert.equal(rec.lifeNeedNpr, 80_000 * 12 * 10);
+  assert.equal(rec.lifeGapNpr, 80_000 * 12 * 10);
+  assert.equal(rec.assessmentIncomplete, false);
+  assert.ok(rec.protectionScorePct != null);
+  assert.equal(rec.healthNeedNpr, null);
+});
+
+test("UX: module snapshot key list includes insurance_family", async () => {
+  const { MODULE_SNAPSHOT_KEYS, isModuleSnapshotKey } = await import("../src/lib/module-snapshots/keys.ts");
+  assert.ok(MODULE_SNAPSHOT_KEYS.includes("insurance_family"));
+  assert.equal(isModuleSnapshotKey("insurance_family"), true);
 });

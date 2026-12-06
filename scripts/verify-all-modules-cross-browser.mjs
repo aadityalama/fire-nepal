@@ -26,6 +26,7 @@ const MODULE_KEYS = [
   "family_hub",
   "financial_intel_rollups",
   "emergency_fund",
+  "insurance_family",
 ];
 
 const browsers = [

@@ -179,18 +179,23 @@ export function computeInsuranceRecommendationV2(args: {
   // No dedicated disability policy type yet — treat as 0 existing product cover.
   const existingDisability = 0;
 
-  const incompleteGlobal: string[] = [];
+  // Auto essential spend from Budget Planner — advanced continuing overrides optional.
+  const spendMonthly =
+    budget.continuingMonthlyNpr != null && budget.continuingMonthlyNpr > 0
+      ? budget.continuingMonthlyNpr
+      : budget.essentialMonthlyNpr != null && budget.essentialMonthlyNpr > 0
+        ? budget.essentialMonthlyNpr
+        : null;
+
+  const incompleteCore: string[] = [];
   if (!family.confirmed) {
-    incompleteGlobal.push("Confirm your Insurance Family Profile (dependents and protection assumptions).");
+    incompleteCore.push("Save Family Profile (dependents + protection years).");
   }
-  if (!budget.hasBudgetData || budget.continuingMonthlyNpr == null || budget.continuingMonthlyNpr <= 0) {
-    incompleteGlobal.push("Add essential living expenses in Budget Planner.");
-  }
-  if (budget.hasBudgetData && !budget.continuingConfirmed) {
-    incompleteGlobal.push("Confirm which Budget Planner expenses would continue after death or disability.");
+  if (!budget.hasBudgetData || spendMonthly == null) {
+    incompleteCore.push("Add essential living expenses in Budget Planner.");
   }
 
-  // --- Life ---
+  // --- Life (core — calculated as soon as family essentials + budget spend exist) ---
   const lifeReasons: string[] = [];
   let lifeIncomplete = false;
   if (!family.confirmed) {
@@ -201,14 +206,14 @@ export function computeInsuranceRecommendationV2(args: {
     lifeIncomplete = true;
     lifeReasons.push("Set required financial protection duration (years).");
   }
-  if (!budget.continuingConfirmed || budget.continuingMonthlyNpr == null) {
+  if (spendMonthly == null) {
     lifeIncomplete = true;
-    lifeReasons.push("Confirm continuing essential family spending.");
+    lifeReasons.push("Add essential monthly expenses in Budget Planner.");
   }
   const lifeNeed =
-    !lifeIncomplete && family.protectionYears != null && budget.continuingMonthlyNpr != null
+    !lifeIncomplete && family.protectionYears != null && spendMonthly != null
       ? lifeRequired(
-          budget.continuingMonthlyNpr,
+          spendMonthly,
           family.protectionYears,
           family.confirmedSurvivorIncomeMonthlyNpr ?? 0,
         )
@@ -226,18 +231,13 @@ export function computeInsuranceRecommendationV2(args: {
       "Essential monthly family spending × 12 × protection years − confirmed survivor income × 12 × years",
   });
 
-  // --- Health ---
+  // --- Health (advanced — incomplete does NOT block Life or overall score) ---
   const healthReasons: string[] = [];
   let healthIncomplete = false;
-  if (!family.confirmed) {
-    healthIncomplete = true;
-    healthReasons.push("Family profile not confirmed.");
-  }
   if (family.estimatedAnnualMedicalNeedNpr == null) {
     healthIncomplete = true;
-    healthReasons.push("Enter estimated annual private medical need (do not invent from income alone).");
+    healthReasons.push("Add annual medical need in Advanced Settings (Assessment Needed).");
   }
-  // Family size informs display context but does not invent a fixed requirement.
   const healthNeed =
     !healthIncomplete && family.estimatedAnnualMedicalNeedNpr != null
       ? Math.round(family.estimatedAnnualMedicalNeedNpr)
@@ -255,40 +255,31 @@ export function computeInsuranceRecommendationV2(args: {
       "Confirmed annual private medical need (family size shown for context) − existing health cover",
   });
 
-  // --- Critical illness ---
-  // Gross need = continuing × recovery + uncovered treatment.
-  // Eligible cover = existing CI policies + confirmed NON-policy benefits (employer/public/other).
-  // Benefits are applied once via eligible cover — never subtracted from the gross need first.
+  // --- Critical illness (advanced) ---
   const ciReasons: string[] = [];
   let ciIncomplete = false;
-  if (!family.confirmed) {
-    ciIncomplete = true;
-    ciReasons.push("Family profile not confirmed.");
-  }
   if (family.recoveryMonths == null || family.recoveryMonths <= 0) {
     ciIncomplete = true;
-    ciReasons.push("Set confirmed recovery period (months).");
+    ciReasons.push("Set CI recovery months in Advanced Settings (Assessment Needed).");
   }
-  if (!budget.continuingConfirmed || budget.continuingMonthlyNpr == null) {
+  if (spendMonthly == null) {
     ciIncomplete = true;
-    ciReasons.push("Confirm continuing essential spending for recovery period.");
+    ciReasons.push("Add essential monthly expenses in Budget Planner.");
   }
   if (family.uncoveredTreatmentCostNpr == null) {
     ciIncomplete = true;
-    ciReasons.push("Enter estimated uncovered treatment costs.");
+    ciReasons.push("Enter uncovered treatment cost in Advanced Settings (Assessment Needed).");
   }
   const confirmedNonPolicyCiBenefits = finiteNonNeg(family.confirmedCriticalBenefitsNpr);
   const eligibleCiCover = existingCi + confirmedNonPolicyCiBenefits;
   const ciNeed =
     !ciIncomplete &&
     family.recoveryMonths != null &&
-    budget.continuingMonthlyNpr != null &&
+    spendMonthly != null &&
     family.uncoveredTreatmentCostNpr != null
       ? Math.max(
           0,
-          Math.round(
-            budget.continuingMonthlyNpr * family.recoveryMonths + family.uncoveredTreatmentCostNpr,
-          ),
+          Math.round(spendMonthly * family.recoveryMonths + family.uncoveredTreatmentCostNpr),
         )
       : null;
 
@@ -304,23 +295,16 @@ export function computeInsuranceRecommendationV2(args: {
       "Gross: essential spending × recovery months + uncovered treatment. Eligible: existing CI cover + confirmed non-policy benefits (deducted once).",
   });
 
-  // --- Disability ---
-  // Gross need = continuing × disability months.
-  // Eligible = confirmed employer/insurance disability benefits over the same period
-  // (+ product disability cover when available). Benefits deducted once via eligible cover.
+  // --- Disability (advanced) ---
   const disReasons: string[] = [];
   let disIncomplete = false;
-  if (!family.confirmed) {
-    disIncomplete = true;
-    disReasons.push("Family profile not confirmed.");
-  }
   if (family.disabilityMonths == null || family.disabilityMonths <= 0) {
     disIncomplete = true;
-    disReasons.push("Set confirmed inability-to-work period (months).");
+    disReasons.push("Set disability months in Advanced Settings (Assessment Needed).");
   }
-  if (!budget.continuingConfirmed || budget.continuingMonthlyNpr == null) {
+  if (spendMonthly == null) {
     disIncomplete = true;
-    disReasons.push("Confirm continuing essential spending.");
+    disReasons.push("Add essential monthly expenses in Budget Planner.");
   }
   const disabilityBenefitMonthly = finiteNonNeg(family.disabilityBenefitMonthlyNpr);
   const eligibleDisabilityCover =
@@ -328,8 +312,8 @@ export function computeInsuranceRecommendationV2(args: {
       ? Math.round(disabilityBenefitMonthly * family.disabilityMonths) + existingDisability
       : existingDisability;
   const disabilityNeed =
-    !disIncomplete && family.disabilityMonths != null && budget.continuingMonthlyNpr != null
-      ? Math.max(0, Math.round(budget.continuingMonthlyNpr * family.disabilityMonths))
+    !disIncomplete && family.disabilityMonths != null && spendMonthly != null
+      ? Math.max(0, Math.round(spendMonthly * family.disabilityMonths))
       : null;
 
   const disabilityPillar = buildPillar({
@@ -346,7 +330,7 @@ export function computeInsuranceRecommendationV2(args: {
 
   const rawPillars = [lifePillar, healthPillar, ciPillar, disabilityPillar];
 
-  // Redistribute weights across complete, applicable pillars only.
+  // Redistribute weights across complete pillars only — incomplete advanced pillars do not block score.
   const scoreable = rawPillars.filter((p) => p.applicable && !p.incomplete && p.fillPct != null);
   const weightSum = scoreable.reduce((s, p) => s + p.baseWeight, 0);
   const pillars: PillarAssessment[] = rawPillars.map((p) => {
@@ -359,14 +343,11 @@ export function computeInsuranceRecommendationV2(args: {
     return { ...p, effectiveWeight, weightedScorePts };
   });
 
-  const materialIncomplete =
-    incompleteGlobal.length > 0 ||
-    pillars.some((p) => p.applicable && p.incomplete) ||
-    scoreable.length === 0;
-
-  const protectionScorePct = materialIncomplete
-    ? null
-    : Math.round(pillars.reduce((s, p) => s + (p.weightedScorePts ?? 0), 0));
+  // Overall score once Life (core) is calculable; advanced pillars optional.
+  const coreReady = !lifeIncomplete && lifePillar.fillPct != null;
+  const protectionScorePct = coreReady
+    ? Math.round(pillars.reduce((s, p) => s + (p.weightedScorePts ?? 0), 0))
+    : null;
 
   const protectionBadge =
     protectionScorePct == null
@@ -418,7 +399,7 @@ export function computeInsuranceRecommendationV2(args: {
   };
 
   const incompleteReasons = [
-    ...incompleteGlobal,
+    ...incompleteCore,
     ...pillars.flatMap((p) => p.incompleteReasons.map((r) => `${p.label}: ${r}`)),
   ];
 
@@ -428,17 +409,15 @@ export function computeInsuranceRecommendationV2(args: {
       stableIncome == null ? "unavailable" : `NPR ${stableIncome.toLocaleString("en-NP")}`
     } · recorded months ${income.monthsWithRecords}/12 · missing ${income.missingMonths}`,
     `Budget: ${budget.sourceLabel}`,
-    `Continuing essential monthly: ${
-      budget.continuingMonthlyNpr == null
-        ? "unavailable"
-        : `NPR ${budget.continuingMonthlyNpr.toLocaleString("en-NP")}`
-    } · confirmed=${budget.continuingConfirmed}`,
+    `Essential monthly used: ${
+      spendMonthly == null ? "unavailable" : `NPR ${spendMonthly.toLocaleString("en-NP")}`
+    }`,
     `Family: adults ${family.dependentAdults}, children ${family.dependentChildren}, other ${family.otherDependents} (total ${deps}) · profile confirmed=${family.confirmed}`,
     `Life: ${lifePillar.formulaSummary}`,
     `Health: ${healthPillar.formulaSummary}`,
     `Critical illness: ${ciPillar.formulaSummary}`,
     `Disability: ${disabilityPillar.formulaSummary}`,
-    `Score weights (product-defined): Life 40% · Health 25% · CI 15% · Disability 20% (redistributed when pillars incomplete)`,
+    `Score: overall shown when Life is ready; incomplete advanced pillars show Assessment Needed only`,
     DISCLAIMER,
   ];
 
@@ -454,12 +433,10 @@ export function computeInsuranceRecommendationV2(args: {
     {
       label: "Budget Planner",
       value:
-        budget.continuingMonthlyNpr == null
+        spendMonthly == null
           ? "No essential budget"
-          : `NPR ${budget.continuingMonthlyNpr.toLocaleString("en-NP")}/mo continuing`,
-      detail: budget.continuingConfirmed
-        ? "Continuing expenses confirmed by you"
-        : "Confirm which expenses would continue",
+          : `NPR ${spendMonthly.toLocaleString("en-NP")}/mo essential`,
+      detail: "Auto-fetched normalized essentials (investments / premiums excluded)",
     },
     {
       label: "Family & Dependents",
@@ -471,7 +448,8 @@ export function computeInsuranceRecommendationV2(args: {
   ];
 
   return {
-    assessmentIncomplete: materialIncomplete,
+    // Core incomplete only when Life cannot be calculated — advanced pillars do not blank the dashboard.
+    assessmentIncomplete: lifeIncomplete || incompleteCore.length > 0,
     incompleteReasons: Array.from(new Set(incompleteReasons)),
     disclaimer: DISCLAIMER,
     protectionScorePct,
