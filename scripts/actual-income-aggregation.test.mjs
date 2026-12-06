@@ -338,19 +338,22 @@ test("pre-merge: period filters Monthly / Yearly / Current / Previous / Current 
   const state = makeState([...salaryEntries(), ...BONUS_ENTRIES]);
 
   const cases = [
-    ["monthly", { selectedYear: 2026 }],
-    ["yearly", {}],
+    ["monthly", { selectedYear: 2026, selectedMonth: 12 }],
+    ["yearly", { selectedYear: 2026 }],
     ["current_month", {}],
     ["previous_month", {}],
     ["current_year", {}],
     ["1y", {}],
     ["2y", {}],
+    ["3y", {}],
+    ["4y", {}],
     ["5y", {}],
   ];
 
   for (const [preset, options] of cases) {
     const range = resolveHistoricalRange(preset, { now, ...options });
     assert.ok(range.monthKeys.length > 0, preset);
+    assert.ok(range.label.length > 0, `${preset} label`);
     assert.ok(range.monthKeys.every((mk) => mk <= "2026-12"), `${preset} caps at as-of`);
     const series = buildMonthlySeries(state, [], range.monthKeys, now);
     const summary = buildHistoricalSummary(series);
@@ -358,7 +361,7 @@ test("pre-merge: period filters Monthly / Yearly / Current / Previous / Current 
     for (const point of series) {
       assert.equal(point.income, sumActualIncomeForMonth(state, point.key, now), `${preset} ${point.key}`);
     }
-    if (preset === "current_month") {
+    if (preset === "current_month" || preset === "monthly") {
       assert.deepEqual(range.monthKeys, ["2026-12"]);
       assert.equal(summary.totalIncome, 435_190);
     }
@@ -366,7 +369,7 @@ test("pre-merge: period filters Monthly / Yearly / Current / Previous / Current 
       assert.deepEqual(range.monthKeys, ["2026-11"]);
       assert.equal(summary.totalIncome, 332_250);
     }
-    if (preset === "current_year" || preset === "monthly") {
+    if (preset === "current_year" || preset === "yearly") {
       assert.equal(summary.totalIncome, 4_292_190);
     }
   }

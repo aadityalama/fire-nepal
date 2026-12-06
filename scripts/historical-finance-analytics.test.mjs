@@ -71,18 +71,29 @@ test("5Y resolves to exactly 60 months", () => {
   assert.equal(range.endMonth, "2026-08");
 });
 
-test("monthly filter shows months in selected year only (up to now)", () => {
-  const range = resolveHistoricalRange("monthly", { now: NOW, selectedYear: 2026 });
+test("monthly filter is a single selected calendar month + year", () => {
+  const range = resolveHistoricalRange("monthly", { now: NOW, selectedYear: 2026, selectedMonth: 7 });
+  assert.equal(range.startMonth, "2026-07");
+  assert.equal(range.endMonth, "2026-07");
+  assert.deepEqual(range.monthKeys, ["2026-07"]);
+  assert.match(range.label, /July 2026/i);
+});
+
+test("yearly filter is the selected calendar year only (not a multi-year span)", () => {
+  const range = resolveHistoricalRange("yearly", { now: NOW, selectedYear: 2026 });
   assert.equal(range.startMonth, "2026-01");
   assert.equal(range.endMonth, "2026-08");
   assert.equal(range.monthKeys.length, 8);
+  assert.match(range.label, /January 2026/i);
 });
 
-test("yearly filter spans multiple years as monthly buckets", () => {
-  const range = resolveHistoricalRange("yearly", { now: NOW });
-  assert.equal(range.startMonth, "2017-01");
-  assert.ok(range.monthKeys.length >= 12);
-  assert.equal(range.endMonth, "2026-08");
+test("3Y and 4Y resolve to 36 and 48 months", () => {
+  const y3 = resolveHistoricalRange("3y", { now: NOW });
+  const y4 = resolveHistoricalRange("4y", { now: NOW });
+  assert.equal(y3.monthKeys.length, 36);
+  assert.equal(y4.monthKeys.length, 48);
+  assert.equal(y3.endMonth, "2026-08");
+  assert.equal(y4.endMonth, "2026-08");
 });
 
 test("current and previous month/year shortcuts", () => {

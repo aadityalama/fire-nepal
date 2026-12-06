@@ -11,6 +11,7 @@ import {
   buildMonthlySeries,
   buildPeriodDetail,
   buildYearlySeries,
+  chartGranularityForPreset,
   expenseCategoryBreakdownForMonths,
   historicalIncomeBySourceForMonth,
   resolveHistoricalRange,
@@ -34,6 +35,8 @@ const PRIMARY_PRESETS: { id: HistoricalPeriodPreset; label: string }[] = [
   { id: "yearly", label: "Yearly" },
   { id: "1y", label: "1Y" },
   { id: "2y", label: "2Y" },
+  { id: "3y", label: "3Y" },
+  { id: "4y", label: "4Y" },
   { id: "5y", label: "5Y" },
 ];
 
@@ -43,6 +46,21 @@ const QUICK_PRESETS: { id: HistoricalPeriodPreset; label: string }[] = [
   { id: "current_year", label: "Current Year" },
   { id: "previous_year", label: "Previous Year" },
   { id: "custom", label: "Custom" },
+];
+
+const MONTH_OPTIONS = [
+  { value: 1, label: "January" },
+  { value: 2, label: "February" },
+  { value: 3, label: "March" },
+  { value: 4, label: "April" },
+  { value: 5, label: "May" },
+  { value: 6, label: "June" },
+  { value: 7, label: "July" },
+  { value: 8, label: "August" },
+  { value: 9, label: "September" },
+  { value: 10, label: "October" },
+  { value: 11, label: "November" },
+  { value: 12, label: "December" },
 ];
 
 function glassCard(extra = "") {
@@ -181,6 +199,7 @@ export function HistoricalFinanceDashboard() {
   const { state, reload, dataset } = useHistoricalFinanceData(user?.id);
   const [preset, setPreset] = useState<HistoricalPeriodPreset>("1y");
   const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth() + 1);
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [detail, setDetail] = useState<PeriodDetail | null>(null);
@@ -192,11 +211,14 @@ export function HistoricalFinanceDashboard() {
       resolveHistoricalRange(preset, {
         now,
         selectedYear,
+        selectedMonth,
         customFrom: customFrom || undefined,
         customTo: customTo || undefined,
       }),
-    [preset, selectedYear, customFrom, customTo, now],
+    [preset, selectedYear, selectedMonth, customFrom, customTo, now],
   );
+
+  const chartGranularity = useMemo(() => chartGranularityForPreset(preset), [preset]);
 
   const months = useMemo(() => {
     if (!dataset) return [] as HistoricalMonthPoint[];
@@ -228,9 +250,10 @@ export function HistoricalFinanceDashboard() {
   }, [dataset, range.monthKeys, now]);
 
   const yoy = useMemo(() => yearOverYearComparison(years), [years]);
+
+  // Chart grouping is independent of reporting range — multi-year presets roll up to yearly bars.
   const chartMonths = useMemo(() => {
-    if (preset !== "yearly") return months;
-    // Yearly filter: chart yearly totals (not ~100 monthly bars).
+    if (chartGranularity !== "year") return months;
     return years.map((y) => ({
       key: `${y.key}-01`,
       label: y.label,
@@ -241,13 +264,22 @@ export function HistoricalFinanceDashboard() {
       savings: y.savings,
       hasData: y.hasData,
     }));
-  }, [preset, months, years]);
+  }, [chartGranularity, months, years]);
+
   const emptyMonthsNote = summary.monthsInRange > summary.monthsWithData && summary.monthsWithData > 0;
+  const rangeHasNoRecords = Boolean(dataset) && !summary.hasAnyData;
 
   const yearOptions = useMemo(() => {
     const current = now.getFullYear();
-    return Array.from({ length: 10 }, (_, i) => current - i);
+    return Array.from({ length: 12 }, (_, i) => current - i);
   }, [now]);
+
+  const monthOptions = useMemo(() => {
+    if (selectedYear < now.getFullYear()) return MONTH_OPTIONS;
+    if (selectedYear > now.getFullYear()) return MONTH_OPTIONS.filter((m) => m.value === 1);
+    const maxMonth = now.getMonth() + 1;
+    return MONTH_OPTIONS.filter((m) => m.value <= maxMonth);
+  }, [selectedYear, now]);
 
   function openMonthDetail(point: HistoricalMonthPoint) {
     if (!dataset) return;
@@ -262,10 +294,19 @@ export function HistoricalFinanceDashboard() {
     setDetail(buildPeriodDetail(dataset.cashflow, dataset.transactions, keys, label, yearKey, now));
   }
 
+  function selectPreset(next: HistoricalPeriodPreset) {
+    setPreset(next);
+    setDetail(null);
+    if (next === "monthly" || next === "yearly") {
+      setSelectedYear(now.getFullYear());
+      setSelectedMonth(now.getMonth() + 1);
+    }
+  }
+
   const loading = state.status === "loading" || state.status === "idle";
   const errorMessage = state.status === "error" ? state.message : null;
-  const showEmpty = !loading && dataset && !summary.hasAnyData;
-  const showCharts = !loading && dataset && summary.hasAnyData;
+  const showDashboard = !loading && Boolean(dataset);
+  const listUsesYears = chartGranularity === "year";
 
   return (
     <main className="min-h-[100dvh] overflow-x-clip bg-[#020806] px-4 pb-[calc(6.25rem+env(safe-area-inset-bottom,0px))] pt-[calc(0.85rem+env(safe-area-inset-top,0px))] text-white sm:px-6 lg:px-8">
@@ -311,7 +352,7 @@ export function HistoricalFinanceDashboard() {
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setPreset(item.id)}
+                  onClick={() => selectPreset(item.id)}
                   className={`relative z-10 min-h-[44px] shrink-0 touch-manipulation rounded-full px-4 py-2.5 text-xs font-black transition active:scale-95 ${
                     active
                       ? "bg-emerald-400 text-emerald-950 shadow-[0_8px_24px_-10px_rgba(52,211,153,0.8)]"
@@ -331,7 +372,7 @@ export function HistoricalFinanceDashboard() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setPreset(item.id)}
+                  onClick={() => selectPreset(item.id)}
                   className={`relative z-10 min-h-[40px] shrink-0 touch-manipulation rounded-full px-3 py-2 text-[11px] font-black transition active:scale-95 ${
                     active
                       ? "bg-lime-300/90 text-emerald-950"
@@ -345,6 +386,51 @@ export function HistoricalFinanceDashboard() {
           </div>
 
           {preset === "monthly" ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <label className="text-[11px] font-black uppercase tracking-[0.12em] text-emerald-100/45" htmlFor="hist-month">
+                Month
+              </label>
+              <select
+                id="hist-month"
+                value={selectedMonth}
+                onChange={(e) => {
+                  setSelectedMonth(Number(e.target.value));
+                  setDetail(null);
+                }}
+                className="min-h-[44px] min-w-[8.5rem] rounded-xl border border-white/10 bg-black/30 px-3 text-sm font-bold text-emerald-50 outline-none"
+              >
+                {monthOptions.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <label className="text-[11px] font-black uppercase tracking-[0.12em] text-emerald-100/45" htmlFor="hist-year-month">
+                Year
+              </label>
+              <select
+                id="hist-year-month"
+                value={selectedYear}
+                onChange={(e) => {
+                  const nextYear = Number(e.target.value);
+                  setSelectedYear(nextYear);
+                  if (nextYear === now.getFullYear() && selectedMonth > now.getMonth() + 1) {
+                    setSelectedMonth(now.getMonth() + 1);
+                  }
+                  setDetail(null);
+                }}
+                className="min-h-[44px] rounded-xl border border-white/10 bg-black/30 px-3 text-sm font-bold text-emerald-50 outline-none"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {preset === "yearly" ? (
             <div className="mt-2 flex items-center gap-2">
               <label className="text-[11px] font-black uppercase tracking-[0.12em] text-emerald-100/45" htmlFor="hist-year">
                 Year
@@ -352,7 +438,10 @@ export function HistoricalFinanceDashboard() {
               <select
                 id="hist-year"
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                onChange={(e) => {
+                  setSelectedYear(Number(e.target.value));
+                  setDetail(null);
+                }}
                 className="min-h-[44px] rounded-xl border border-white/10 bg-black/30 px-3 text-sm font-bold text-emerald-50 outline-none"
               >
                 {yearOptions.map((y) => (
@@ -371,7 +460,10 @@ export function HistoricalFinanceDashboard() {
                 <input
                   type="month"
                   value={customFrom.slice(0, 7)}
-                  onChange={(e) => setCustomFrom(e.target.value)}
+                  onChange={(e) => {
+                    setCustomFrom(e.target.value);
+                    setDetail(null);
+                  }}
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm font-bold text-emerald-50 outline-none"
                 />
               </label>
@@ -380,12 +472,20 @@ export function HistoricalFinanceDashboard() {
                 <input
                   type="month"
                   value={customTo.slice(0, 7)}
-                  onChange={(e) => setCustomTo(e.target.value)}
+                  onChange={(e) => {
+                    setCustomTo(e.target.value);
+                    setDetail(null);
+                  }}
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm font-bold text-emerald-50 outline-none"
                 />
               </label>
             </div>
           ) : null}
+
+          <p className="mt-2 text-[11px] font-semibold text-emerald-100/55" data-testid="history-active-range">
+            Reporting period: <span className="font-black text-emerald-50">{range.label}</span>
+            <span className="text-emerald-100/40"> · {range.monthKeys.length} month{range.monthKeys.length === 1 ? "" : "s"}</span>
+          </p>
         </div>
 
         {errorMessage ? (
@@ -412,19 +512,9 @@ export function HistoricalFinanceDashboard() {
           </div>
         ) : null}
 
-        {showEmpty ? (
-          <div className={`${glassCard("border-dashed px-5 py-12 text-center")}`}>
-            <CalendarRange className="mx-auto text-emerald-300/50" size={28} />
-            <p className="mt-3 text-sm font-black text-white">No financial records found for this period.</p>
-            <p className="mt-1 text-xs font-semibold text-emerald-100/50">
-              Add income in Cashflow or expenses in Expense to build your history.
-            </p>
-          </div>
-        ) : null}
-
-        {showCharts ? (
+        {showDashboard ? (
           <>
-            <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-3">
+            <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-3" data-testid="history-summary-kpis">
               <SummaryTile label="Total Income" value={formatNpr(summary.totalIncome)} tone="lime" />
               <SummaryTile label="Total Expenses" value={formatNpr(summary.totalExpenses)} tone="rose" />
               <SummaryTile
@@ -456,38 +546,56 @@ export function HistoricalFinanceDashboard() {
                     : "No data"
                 }
               />
+              <SummaryTile
+                label="Months with records"
+                value={`${summary.monthsWithData} / ${summary.monthsInRange}`}
+              />
             </section>
+
+            {rangeHasNoRecords ? (
+              <div className={`${glassCard("border-dashed px-5 py-10 text-center")}`} data-testid="history-empty-period">
+                <CalendarRange className="mx-auto text-emerald-300/50" size={28} />
+                <p className="mt-3 text-sm font-black text-white">No financial records found for this period.</p>
+                <p className="mt-1 text-xs font-semibold text-emerald-100/50">
+                  Totals above are NPR 0 for {range.label}. This is not annual fallback data.
+                </p>
+              </div>
+            ) : null}
 
             {emptyMonthsNote ? (
               <p className="text-xs font-semibold text-emerald-100/50">
-                Showing {summary.monthsWithData} month{summary.monthsWithData === 1 ? "" : "s"} with records.
-                Older periods in this range have no recorded data (shown as 0).
+                Showing {summary.monthsWithData} month{summary.monthsWithData === 1 ? "" : "s"} with records in {range.label}.
+                Other months in this range have no recorded data (shown as 0).
               </p>
             ) : null}
 
-            <div className="grid gap-4 lg:grid-cols-2">
-              <IncomeVsExpenseChart data={chartMonths} />
-              <NetCashflowTrendChart data={chartMonths} />
-              <ExpenseTrendChart data={chartMonths} />
-              <IncomeTrendChart data={chartMonths} />
-              <ExpenseCategoriesChart data={categoryBreakdown} />
-              <IncomeSourcesChart data={incomeSources} />
-              <div className="lg:col-span-2">
-                <YearOverYearChart data={yoy} />
+            {!rangeHasNoRecords ? (
+              <div className="grid gap-4 lg:grid-cols-2">
+                <IncomeVsExpenseChart data={chartMonths} />
+                <NetCashflowTrendChart data={chartMonths} />
+                <ExpenseTrendChart data={chartMonths} />
+                <IncomeTrendChart data={chartMonths} />
+                <ExpenseCategoriesChart data={categoryBreakdown} />
+                <IncomeSourcesChart data={incomeSources} />
+                {yoy.length > 1 ? (
+                  <div className="lg:col-span-2">
+                    <YearOverYearChart data={yoy} />
+                  </div>
+                ) : null}
               </div>
-            </div>
+            ) : null}
 
             <section>
               <div className="mb-3 flex items-end justify-between gap-3">
                 <div>
                   <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-100/50">
-                    {preset === "yearly" ? "Years" : "Months"}
+                    {listUsesYears ? "Years" : "Months"}
                   </p>
                   <p className="mt-1 text-sm font-semibold text-emerald-100/55">Tap for detailed breakdown</p>
                 </div>
               </div>
 
-              {preset === "yearly" ? (
+              {listUsesYears ? (
                 <ul className="space-y-2">
                   {years.map((y) => (
                     <li key={y.key}>
@@ -501,7 +609,7 @@ export function HistoricalFinanceDashboard() {
                         <div>
                           <p className="text-sm font-black text-white">{y.label}</p>
                           <p className="mt-0.5 text-[11px] font-semibold text-emerald-100/45">
-                            {y.hasData ? `${y.monthsWithData} mo with data` : "No data"}
+                            {y.hasData ? `${y.monthsWithData} mo with data` : "No recorded data"}
                           </p>
                         </div>
                         <div className="text-right">

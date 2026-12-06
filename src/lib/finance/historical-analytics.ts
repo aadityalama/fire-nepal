@@ -26,6 +26,8 @@ export type HistoricalPeriodPreset =
   | "yearly"
   | "1y"
   | "2y"
+  | "3y"
+  | "4y"
   | "5y"
   | "current_month"
   | "previous_month"
@@ -35,6 +37,9 @@ export type HistoricalPeriodPreset =
 
 export type MonthKey = string; // YYYY-MM
 export type YearKey = string; // YYYY
+
+/** Chart / list granularity — independent of the reporting date range. */
+export type HistoricalChartGranularity = "month" | "year";
 
 export type HistoricalMonthPoint = {
   key: MonthKey;
@@ -102,6 +107,18 @@ export type HistoricalRange = {
   startMonth: MonthKey;
   endMonth: MonthKey;
   monthKeys: MonthKey[];
+  /** Human-readable active reporting window for the filter bar. */
+  label: string;
+};
+
+export type ResolveHistoricalRangeOptions = {
+  now?: Date;
+  /** Calendar year for Monthly / Yearly presets. */
+  selectedYear?: number;
+  /** Calendar month 1–12 for Monthly preset. */
+  selectedMonth?: number;
+  customFrom?: string; // YYYY-MM-DD or YYYY-MM
+  customTo?: string;
 };
 
 function pad2(n: number): string {
@@ -151,14 +168,29 @@ export function listMonthKeysInclusive(startMonth: MonthKey, endMonth: MonthKey)
   return keys;
 }
 
+function withRangeLabel(startMonth: MonthKey, endMonth: MonthKey, monthKeys: MonthKey[]): HistoricalRange {
+  const label =
+    startMonth === endMonth
+      ? formatMonthLabel(startMonth)
+      : `${formatMonthLabel(startMonth)} – ${formatMonthLabel(endMonth)}`;
+  return { startMonth, endMonth, monthKeys, label };
+}
+
+function clampSelectedMonth(year: number, month: number, endMonth: MonthKey): MonthKey {
+  const safeMonth = Number.isFinite(month) && month >= 1 && month <= 12 ? Math.trunc(month) : 1;
+  const candidate = `${year}-${pad2(safeMonth)}`;
+  if (compareMonthKeys(candidate, endMonth) > 0) return endMonth;
+  return candidate;
+}
+
+/**
+ * Authoritative reporting date-range resolver for Finance History.
+ * Separates the selected reporting window from chart grouping/granularity.
+ * All KPI cards and charts must share this range's `monthKeys`.
+ */
 export function resolveHistoricalRange(
   preset: HistoricalPeriodPreset,
-  options?: {
-    now?: Date;
-    selectedYear?: number;
-    customFrom?: string; // YYYY-MM-DD or YYYY-MM
-    customTo?: string;
-  },
+  options?: ResolveHistoricalRangeOptions,
 ): HistoricalRange {
   const now = options?.now ?? new Date();
   const endMonth = toMonthKey(now);
@@ -173,59 +205,78 @@ export function resolveHistoricalRange(
 
   switch (preset) {
     case "current_month":
-      return { startMonth: endMonth, endMonth, monthKeys: [endMonth] };
+      return withRangeLabel(endMonth, endMonth, [endMonth]);
     case "previous_month": {
       const prev = addMonths(endMonth, -1);
-      return { startMonth: prev, endMonth: prev, monthKeys: [prev] };
+      return withRangeLabel(prev, prev, [prev]);
     }
     case "current_year": {
       const start = `${now.getFullYear()}-01`;
-      return { startMonth: start, endMonth, monthKeys: listMonthKeysInclusive(start, endMonth) };
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
     }
     case "previous_year": {
       const y = now.getFullYear() - 1;
       const start = `${y}-01`;
       const end = `${y}-12`;
-      return { startMonth: start, endMonth: end, monthKeys: listMonthKeysInclusive(start, end) };
+      return withRangeLabel(start, end, listMonthKeysInclusive(start, end));
     }
     case "monthly": {
+      // Single selected calendar month + year (never the whole year).
+      const month = options?.selectedMonth ?? now.getMonth() + 1;
+      const mk = clampSelectedMonth(year, month, endMonth);
+      return withRangeLabel(mk, mk, [mk]);
+    }
+    case "yearly": {
+      // Selected calendar year only (not a multi-year span).
       const start = `${year}-01`;
       const end = year === now.getFullYear() ? endMonth : `${year}-12`;
       const cappedEnd = compareMonthKeys(end, endMonth) > 0 ? endMonth : end;
-      return { startMonth: start, endMonth: cappedEnd, monthKeys: listMonthKeysInclusive(start, cappedEnd) };
-    }
-    case "yearly": {
-      // Show up to last 10 calendar years ending at current year (monthly buckets still used for math)
-      const startYear = now.getFullYear() - 9;
-      const start = `${startYear}-01`;
-      return { startMonth: start, endMonth, monthKeys: listMonthKeysInclusive(start, endMonth) };
+      if (compareMonthKeys(start, cappedEnd) > 0) {
+        return withRangeLabel(cappedEnd, cappedEnd, [cappedEnd]);
+      }
+      return withRangeLabel(start, cappedEnd, listMonthKeysInclusive(start, cappedEnd));
     }
     case "1y": {
       const start = addMonths(endMonth, -11);
-      return { startMonth: start, endMonth, monthKeys: listMonthKeysInclusive(start, endMonth) };
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
     }
     case "2y": {
       const start = addMonths(endMonth, -23);
-      return { startMonth: start, endMonth, monthKeys: listMonthKeysInclusive(start, endMonth) };
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
+    }
+    case "3y": {
+      const start = addMonths(endMonth, -35);
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
+    }
+    case "4y": {
+      const start = addMonths(endMonth, -47);
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
     }
     case "5y": {
       const start = addMonths(endMonth, -59);
-      return { startMonth: start, endMonth, monthKeys: listMonthKeysInclusive(start, endMonth) };
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
     }
     case "custom": {
       const start = monthFromDateLike(options?.customFrom, addMonths(endMonth, -11));
       let end = monthFromDateLike(options?.customTo, endMonth);
       if (compareMonthKeys(end, endMonth) > 0) end = endMonth;
       if (compareMonthKeys(start, end) > 0) {
-        return { startMonth: end, endMonth: end, monthKeys: [end] };
+        return withRangeLabel(end, end, [end]);
       }
-      return { startMonth: start, endMonth: end, monthKeys: listMonthKeysInclusive(start, end) };
+      return withRangeLabel(start, end, listMonthKeysInclusive(start, end));
     }
     default: {
       const start = addMonths(endMonth, -11);
-      return { startMonth: start, endMonth, monthKeys: listMonthKeysInclusive(start, endMonth) };
+      return withRangeLabel(start, endMonth, listMonthKeysInclusive(start, endMonth));
     }
   }
+}
+
+/** Chart grouping for a preset — does not change the reporting monthKeys. */
+export function chartGranularityForPreset(preset: HistoricalPeriodPreset): HistoricalChartGranularity {
+  // Multi-year windows roll up to yearly bars for readability; single-year/month stay monthly.
+  if (preset === "2y" || preset === "3y" || preset === "4y" || preset === "5y") return "year";
+  return "month";
 }
 
 /**
