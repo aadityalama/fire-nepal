@@ -3,17 +3,18 @@
  * Apply ALL repo migrations to the STAGING Supabase database only.
  * Schema/objects only — does not copy production customer data (seed.sql is empty).
  *
+ * CLI: supabase@3.5.0 with `--remote=<postgres-url>` (Supabase CLI v3 remote targeting).
+ *
  * Refuses to run unless:
  *   FIRE_NEPAL_DB_TARGET=staging
  *   CONFIRM_STAGING_SCHEMA_PUSH=I_UNDERSTAND_STAGING_ONLY
  *   staging project ref ≠ production project ref
  *
- * Usage (after verify-staging-schema-ready.mjs passes):
+ * Usage (after dry-run passes + explicit approval):
  *   FIRE_NEPAL_DB_TARGET=staging \\
  *   CONFIRM_STAGING_SCHEMA_PUSH=I_UNDERSTAND_STAGING_ONLY \\
  *   node scripts/push-staging-schema.mjs
  */
-import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
@@ -23,15 +24,18 @@ import {
   assertStagingTarget,
   printAssertResult,
 } from "./staging/assert-staging-target.mjs";
+import {
+  STAGING_SUPABASE_CLI_SPEC,
+  buildDbPushArgs,
+  buildMigrationListArgs,
+  runNpxSupabase,
+} from "./staging/supabase-cli.mjs";
 
 const stagingEnv = loadDotEnvStaging();
 if (!stagingEnv.loaded) {
   console.error(`FAIL  Missing ${getStagingEnvPath()} — refusing push.`);
   process.exit(1);
 }
-
-process.env.SUPABASE_CLI_DISABLE_TELEMETRY = process.env.SUPABASE_CLI_DISABLE_TELEMETRY ?? "1";
-process.env.DO_NOT_TRACK = process.env.DO_NOT_TRACK ?? "1";
 
 const root = getRepoRoot();
 const migrationsDir = join(root, "supabase", "migrations");
@@ -40,9 +44,9 @@ function trim(v) {
   return typeof v === "string" ? v.trim() : "";
 }
 
-const assert = assertStagingTarget(process.env, { requireConfirmPush: true });
-printAssertResult(assert);
-if (!assert.ok) {
+const guard = assertStagingTarget(process.env, { requireConfirmPush: true });
+printAssertResult(guard);
+if (!guard.ok) {
   console.error("\nRefusing schema push. Fix guards above. Production was not modified.");
   process.exit(1);
 }
@@ -56,24 +60,29 @@ const service = trim(
 const migrations = readdirSync(migrationsDir)
   .filter((f) => f.endsWith(".sql"))
   .sort();
-console.log(`\n--- Applying ${migrations.length} migrations to STAGING only ---\n`);
+console.log(`\n--- Applying ${migrations.length} migrations to STAGING only (${STAGING_SUPABASE_CLI_SPEC}) ---\n`);
 
-const push = spawnSync(
-  "npx",
-  ["--yes", "supabase@latest", "db", "push", "--db-url", dbUrl, "--yes"],
-  { stdio: "inherit", env: process.env, cwd: root },
-);
+let pushArgs;
+let listArgs;
+try {
+  pushArgs = buildDbPushArgs({ dbUrl, dryRun: false, yes: true });
+  listArgs = buildMigrationListArgs({ dbUrl });
+} catch (e) {
+  console.error(`FAIL  ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(1);
+}
+
+const push = runNpxSupabase(pushArgs, { cwd: root, env: process.env });
 if (push.status !== 0) {
   console.error("\nstaging db push failed. Production was not targeted by this script's guards.");
+  if ((push.stderr || "").includes("inbucket")) {
+    console.error("Hint: supabase/config.toml must use [local_smtp], not [inbucket] (CLI v3).");
+  }
   process.exit(push.status ?? 1);
 }
 
 console.log("\n--- migration list (staging) ---\n");
-const list = spawnSync("npx", ["--yes", "supabase@latest", "migration", "list", "--db-url", dbUrl], {
-  stdio: "inherit",
-  env: process.env,
-  cwd: root,
-});
+const list = runNpxSupabase(listArgs, { cwd: root, env: process.env });
 if (list.status !== 0) {
   console.error("\nmigration list failed after push.");
   process.exit(list.status ?? 1);
@@ -96,7 +105,6 @@ for (const table of required) {
     console.error(`MISSING ${table}: ${error.message}`);
     failed = true;
   } else if (error) {
-    // RLS/empty is fine
     console.log(`OK      ${table} (reachable; ${error.code || "ok/rls"})`);
   } else {
     console.log(`OK      ${table}`);

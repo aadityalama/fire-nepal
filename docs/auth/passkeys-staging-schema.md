@@ -55,7 +55,8 @@ npm run verify:staging-schema
 npm run dry-run:staging-schema
 ```
 
-Expected: audit passed; Auth health OK; dry-run lists migrations; **nothing applied**.
+Expected: audit passed; Auth health OK; dry-run via `supabase@3.5.0 --remote=<url>` lists migrations; **nothing applied**.  
+CLI notes: v3 rejects `[inbucket]` (use `[local_smtp]`); prefer `--remote=` over deprecated `--db-url`.
 
 ## Exact command to apply schema (only after verify + dry-run pass + your approval)
 

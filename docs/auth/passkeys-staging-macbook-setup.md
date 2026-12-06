@@ -83,7 +83,10 @@ Expected:
 
 - Audit: **AUDIT PASSED**
 - Verify: Auth health OK; tables missing or present reported; secrets not printed
-- Dry-run: lists migrations that would apply; **does not apply**
+- Dry-run: uses pinned `supabase@3.5.0` with `--remote=<postgres-url>` (not deprecated `--db-url`); lists migrations; **does not apply**
+- `supabase/config.toml` must contain `[local_smtp]` (not `[inbucket]`) — already fixed on this branch
+
+If dry-run previously failed with `DbConfigLoadError` / `inbucket` or `--db-url is deprecated`, pull the latest `cursor/passkey-auth-d5f1` and retry.
 
 ### 6. Stop
 
