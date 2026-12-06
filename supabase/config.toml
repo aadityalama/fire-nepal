@@ -191,10 +191,14 @@ password_requirements = ""
 # Hosted Auth uses the EXISTING FIRE Nepal project (do not create a second project).
 # Enabling Passkeys hosted is project-wide — app allowlists do not isolate Auth APIs.
 # Hosted Auth (Dashboard → Authentication → Passkeys), only after explicit approval:
+# Production / shared project:
 #   rp_display_name = "FIRE Nepal"
 #   rp_id = "firenepal.com"
-#   rp_origins = ["https://firenepal.com", "https://www.firenepal.com"]
-# Optional controlled test origin (same RP ID): "https://passkey-staging.firenepal.com"
+#   rp_origins = ["https://firenepal.com", "https://www.firenepal.com", "https://passkey-staging.firenepal.com"]
+# Dedicated staging Auth project (preferred for PR #121 Face ID tests):
+#   rp_display_name = "FIRE Nepal Staging"
+#   rp_id = "passkey-staging.firenepal.com"   # OS picker shows this RP ID
+#   rp_origins = ["https://passkey-staging.firenepal.com"]
 # Do NOT add *.vercel.app wildcards to origins.
 # See docs/auth/passkeys-existing-project-isolation.md
 # [auth.passkey]

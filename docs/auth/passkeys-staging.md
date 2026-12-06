@@ -40,9 +40,9 @@ Dashboard path: **Authentication → Passkeys**
 | Setting | Value |
 | --- | --- |
 | Enable Passkey authentication | `true` (**only after approval**) |
-| Relying Party Display Name | `FIRE Nepal` |
-| Relying Party ID | `firenepal.com` |
-| Relying Party Origins | `https://firenepal.com`, `https://www.firenepal.com`, `https://passkey-staging.firenepal.com` |
+| Relying Party Display Name | Shared project: `FIRE Nepal`. **Dedicated staging project:** `FIRE Nepal Staging` |
+| Relying Party ID | Shared project: `firenepal.com` (OS picker shows this). **Dedicated staging project:** `passkey-staging.firenepal.com` so the native picker is staging-specific |
+| Relying Party Origins | Shared: `https://firenepal.com`, `https://www.firenepal.com`, `https://passkey-staging.firenepal.com`. Dedicated staging: `https://passkey-staging.firenepal.com` only |
 
 ### Potential impact
 
@@ -84,11 +84,23 @@ Redeploy after env changes (`NEXT_PUBLIC_*` is build-time).
 3. Open **Security** → `/dashboard/security`.
 4. **Two-factor (2FA):** Enable authenticator → QR → 6-digit code → AAL2.
 5. **Face ID & Passkeys:** Add passkey → Face ID → success; rename; note `last_used_at` after sign-in.
-6. Sign out → **Sign in with Passkey / Face ID** → Face ID → workspace opens.
-7. If MFA enrolled: password sign-in must show authenticator challenge before dashboard.
-8. Cancel Face ID → safe return to login with password still available.
-9. Remove passkey (AAL2 if needed) → password login still works.
-10. Spot-check: avatar, membership, one finance dashboard — unchanged.
+6. Sign out → **Sign in with Passkey / Face ID** → Face ID (native / platform preferred; QR & security key remain OS fallbacks).
+7. **AAL reality check:** `signInWithPasskey()` is **AAL1**. If TOTP MFA is enrolled (required before adding passkeys), Auth still requires the **6-digit authenticator** after Face ID before the session is AAL2 — do **not** skip it. Accounts without MFA can open the workspace after Face ID alone. Password sign-in with MFA enrolled must also show the authenticator challenge.
+8. Dedicated staging Auth: confirm the OS picker shows `passkey-staging.firenepal.com` (not production `firenepal.com`). If it shows `firenepal.com`, set staging Dashboard → Authentication → Passkeys RP ID to `passkey-staging.firenepal.com`, then re-register the test passkey.
+9. Cancel Face ID → safe return to login with password still available.
+10. Remove passkey (AAL2 if needed) → password login still works.
+11. Spot-check: avatar, membership, one finance dashboard — unchanged.
+
+### Why Face ID alone may not open the dashboard
+
+Supabase Auth currently treats passkey sign-in as **AAL1** (same class as password). There is no supported project setting for “passkey satisfies AAL2”. FIRE Nepal therefore:
+
+- Opens the workspace after Face ID when Auth reports MFA is not required (`nextLevel` is not `aal2`).
+- Keeps the authenticator challenge when MFA is enrolled (`currentLevel: aal1`, `nextLevel: aal2`).
+- Never forges AAL2 or disables TOTP for MFA-enabled accounts.
+- Still requires verified TOTP + AAL2 to add/remove passkeys (Auth-enforced).
+
+**Future:** if Supabase ships “passkey satisfies AAL2”, re-evaluate the gate in `passkey-session-assurance.ts`. Until then, the secure architecture is Face ID (first factor) + TOTP (second factor when enrolled).
 
 ### Negative checks
 

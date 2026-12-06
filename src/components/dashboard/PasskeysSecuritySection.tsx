@@ -10,7 +10,13 @@ import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { isEmailAllowedForPasskeyManagement, isPasskeyAllowlistActive } from "@/lib/auth/passkey-allowlist";
 import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/passkey-capability";
 import { isPasskeyUserCancellation, mapPasskeyError } from "@/lib/auth/passkey-errors";
-import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
+import {
+  FIRE_PASSKEY_RP_ID_DEDICATED_STAGING,
+  FIRE_PASSKEY_RP_ID_PRODUCTION,
+  expectedWebAuthnRpIdForHostname,
+  isPasskeysFeatureEnabled,
+} from "@/lib/auth/passkeys-config";
+import { PASSKEY_AAL_LIMITATION } from "@/lib/auth/passkey-session-assurance";
 import {
   getMfaAssurance,
   hasVerifiedTotpFactor,
@@ -47,12 +53,18 @@ export function PasskeysSecuritySection() {
   const [msg, setMsg] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   const [mfaReady, setMfaReady] = useState(false);
   const [aal2, setAal2] = useState(false);
+  const [pageHostname, setPageHostname] = useState<string | null>(null);
   const [securityLoading, setSecurityLoading] = useState(true);
   const [pending, setPending] = useState<PendingAction>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
 
   const enabled = passkeys.length > 0;
+  const rpHint = pageHostname ? expectedWebAuthnRpIdForHostname(pageHostname) : null;
+
+  useEffect(() => {
+    setPageHostname(window.location.hostname);
+  }, []);
 
   const refreshSecurityState = useCallback(async () => {
     if (authMode !== "supabase") {
@@ -340,8 +352,18 @@ export function PasskeysSecuritySection() {
           </div>
           <p className="max-w-2xl text-sm leading-relaxed text-emerald-50/70">
             Passwordless sign-in using device biometrics or a synced passkey. FIRE Nepal never receives Face ID,
-            fingerprint images, or device PINs — only public keys verified by Supabase Auth.
+            fingerprint images, or device PINs — only public keys verified by Supabase Auth. Prefer the on-device
+            Face ID / platform passkey; QR and security-key choices stay available as OS fallbacks.
           </p>
+          {rpHint ? (
+            <p className="mt-2 max-w-2xl text-[11px] leading-relaxed text-emerald-100/45">
+              Native picker shows Auth RP ID{" "}
+              <code className="text-emerald-200/70">{rpHint.expectedRpId}</code>
+              {pageHostname === FIRE_PASSKEY_RP_ID_DEDICATED_STAGING
+                ? ` (dedicated staging). If iOS still shows ${FIRE_PASSKEY_RP_ID_PRODUCTION}, update staging Auth Passkeys RP ID and re-register.`
+                : ` (production Auth uses ${FIRE_PASSKEY_RP_ID_PRODUCTION}).`}
+            </p>
+          ) : null}
         </div>
         <Fingerprint className="hidden h-10 w-10 shrink-0 text-emerald-400/50 sm:block" aria-hidden />
       </div>
@@ -353,10 +375,11 @@ export function PasskeysSecuritySection() {
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden />
         <span>
           Adding or removing a passkey requires a verified authenticator and an <strong className="font-black">AAL2</strong>{" "}
-          session. Supabase Auth rejects AAL1 passkey register/delete once MFA is enrolled. App allowlists hide
-          management for non-test accounts but do <em>not</em> isolate Auth APIs. Residual risk: if Auth Passkeys are
-          enabled on this shared project, accounts <em>without</em> MFA can still be targeted via direct Auth API —
-          keep Auth Passkeys off until you accept that residual or Auth adds a non-MFA gate.
+          session. Supabase Auth rejects AAL1 passkey register/delete once MFA is enrolled.{" "}
+          {PASSKEY_AAL_LIMITATION.passkeySessionIsAal1} {PASSKEY_AAL_LIMITATION.totpStillRequiredWhenMfaEnrolled} App
+          allowlists hide management for non-test accounts but do <em>not</em> isolate Auth APIs. Residual risk: if Auth
+          Passkeys are enabled on this shared project, accounts <em>without</em> MFA can still be targeted via direct Auth
+          API — keep Auth Passkeys off until you accept that residual or Auth adds a non-MFA gate.
         </span>
       </div>
 

@@ -34,19 +34,67 @@ export const FIRE_PASSKEY_RP_ID_LOCAL = "localhost" as const;
 export const FIRE_PASSKEY_RP_ORIGINS_LOCAL = ["http://localhost:3000"] as const;
 
 /**
- * Controlled HTTPS test host on the *same* RP ID as production (`firenepal.com`).
- * Must be a subdomain of the RP ID. Do not use `*.vercel.app` (RP ID mismatch).
- * Passkeys registered here remain valid on production hosts with the same RP ID.
+ * Controlled HTTPS test host.
+ *
+ * Shared production Auth project: keep RP ID `firenepal.com` and add this host as an
+ * origin (subdomain of the RP ID). The OS passkey picker then shows `firenepal.com`.
+ *
+ * Dedicated staging Auth project (PR #121 preferred): set Auth RP ID to this host so
+ * the native picker shows `passkey-staging.firenepal.com` instead of production.
+ * Changing RP ID invalidates passkeys registered under the old ID — re-register.
+ * Do not use `*.vercel.app` (RP ID / origin mismatch).
  */
 export const FIRE_PASSKEY_CONTROLLED_TEST_HOST = "passkey-staging.firenepal.com" as const;
 export const FIRE_PASSKEY_RP_ORIGINS_CONTROLLED_TEST = [
   `https://${FIRE_PASSKEY_CONTROLLED_TEST_HOST}`,
 ] as const;
 
-/** @deprecated Prefer FIRE_PASSKEY_CONTROLLED_TEST_HOST — same host, shared project. */
-export const FIRE_PASSKEY_RP_ID_STAGING = FIRE_PASSKEY_CONTROLLED_TEST_HOST;
+export const FIRE_PASSKEY_RP_DISPLAY_NAME_STAGING = "FIRE Nepal Staging" as const;
+
+/**
+ * Expected Auth RP ID for a *dedicated* staging Supabase project serving the
+ * controlled test host. Native OS pickers display this RP ID (not the full URL path).
+ */
+export const FIRE_PASSKEY_RP_ID_DEDICATED_STAGING = FIRE_PASSKEY_CONTROLLED_TEST_HOST;
+
+/** @deprecated Prefer FIRE_PASSKEY_RP_ID_DEDICATED_STAGING for dedicated staging Auth. */
+export const FIRE_PASSKEY_RP_ID_STAGING = FIRE_PASSKEY_RP_ID_DEDICATED_STAGING;
 /** @deprecated Prefer FIRE_PASSKEY_RP_ORIGINS_CONTROLLED_TEST. */
 export const FIRE_PASSKEY_RP_ORIGINS_STAGING = FIRE_PASSKEY_RP_ORIGINS_CONTROLLED_TEST;
+
+/**
+ * Explain what the OS passkey sheet should show for a given page hostname.
+ * App code cannot override Auth Dashboard `webauthn_rp_id` — this is guidance only.
+ */
+export function expectedWebAuthnRpIdForHostname(hostname: string): {
+  expectedRpId: string;
+  displayName: string;
+  whyPickerShowsDomain: string;
+} {
+  const host = hostname.trim().toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1") {
+    return {
+      expectedRpId: FIRE_PASSKEY_RP_ID_LOCAL,
+      displayName: FIRE_PASSKEY_RP_DISPLAY_NAME,
+      whyPickerShowsDomain:
+        "Local Auth should use RP ID localhost. The OS picker shows that RP ID.",
+    };
+  }
+  if (host === FIRE_PASSKEY_CONTROLLED_TEST_HOST) {
+    return {
+      expectedRpId: FIRE_PASSKEY_RP_ID_DEDICATED_STAGING,
+      displayName: FIRE_PASSKEY_RP_DISPLAY_NAME_STAGING,
+      whyPickerShowsDomain:
+        "On a dedicated staging Auth project, set Relying Party ID to passkey-staging.firenepal.com so the native picker does not show production firenepal.com. Shared-project tests that keep RP ID firenepal.com will still show firenepal.com (correct for that Auth config).",
+    };
+  }
+  return {
+    expectedRpId: FIRE_PASSKEY_RP_ID_PRODUCTION,
+    displayName: FIRE_PASSKEY_RP_DISPLAY_NAME,
+    whyPickerShowsDomain:
+      "Production Auth RP ID is firenepal.com. The OS passkey picker always displays the Auth Relying Party ID, not a custom app title alone.",
+  };
+}
 
 /**
  * Legacy app-layer password step-up TTL (superseded by MFA AAL2 for management).
@@ -84,4 +132,8 @@ export const PASSKEY_SECURITY_LIMITATIONS = {
     "FIRE Nepal and Supabase Auth never receive or store Face ID, Touch ID, fingerprint images, or device PINs — only public key credentials.",
   previewOrigins:
     "Vercel Preview hosts (*.vercel.app) are not subdomains of firenepal.com and must not be added to RP origins. Use a firenepal.com subdomain for HTTPS WebAuthn tests.",
+  passkeySignInIsAal1:
+    "signInWithPasskey() creates an AAL1 session. When TOTP MFA is enrolled, Auth still requires a TOTP challenge for AAL2 — the app must not skip it.",
+  osPickerShowsRpId:
+    "The native passkey sheet shows Supabase Auth webauthn_rp_id (e.g. firenepal.com). For dedicated staging Auth, set rp_id to passkey-staging.firenepal.com so the picker matches staging.",
 } as const;

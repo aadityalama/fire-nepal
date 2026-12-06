@@ -11,6 +11,11 @@ import { resolvePasskeyCapability, type PasskeyCapability } from "@/lib/auth/pas
 import { isPasskeysFeatureEnabled } from "@/lib/auth/passkeys-config";
 import { getMfaAssurance, sessionNeedsMfaChallenge } from "@/lib/auth/mfa";
 import {
+  evaluatePrimaryAuthWorkspaceGate,
+  totpChallengeCopyAfterPrimaryAuth,
+  type PrimaryAuthMethod,
+} from "@/lib/auth/passkey-session-assurance";
+import {
   DEFAULT_POST_LOGIN_PATH,
   isMiddlewareProtectedNextPath,
   sanitizeInternalNextPath,
@@ -46,6 +51,7 @@ export function LoginScreen() {
   const [redirectStalled, setRedirectStalled] = useState(false);
   const [capability, setCapability] = useState<PasskeyCapability | null>(null);
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [primaryAuthMethod, setPrimaryAuthMethod] = useState<PrimaryAuthMethod | null>(null);
   /**
    * Blocks redirect until AAL is known for Supabase sessions.
    * Starts true for Supabase so an existing session cannot soft-nav before the probe.
@@ -61,11 +67,13 @@ export function LoginScreen() {
   /** Fresh password/passkey sign-in owns MFA — skip the session-bootstrap probe. */
   const postAuthOwnedRef = useRef(false);
   const sessionMfaProbedRef = useRef(false);
+  const totpCopy = totpChallengeCopyAfterPrimaryAuth(primaryAuthMethod ?? "password");
 
-  async function continueAfterPrimaryAuth(): Promise<void> {
+  async function continueAfterPrimaryAuth(method: PrimaryAuthMethod): Promise<void> {
     postAuthOwnedRef.current = true;
     sessionMfaProbedRef.current = true;
     redirectedRef.current = false;
+    setPrimaryAuthMethod(method);
     setMfaProbePending(true);
     setMfaRequired(false);
 
@@ -73,7 +81,16 @@ export function LoginScreen() {
     if (authMode === "supabase") {
       try {
         const aal = await getMfaAssurance();
-        needsChallenge = sessionNeedsMfaChallenge(aal);
+        const gate = evaluatePrimaryAuthWorkspaceGate(aal);
+        console.log("[auth] Post-primary AAL gate", {
+          method,
+          currentLevel: aal.currentLevel,
+          nextLevel: aal.nextLevel,
+          outcome: gate.outcome,
+          reason: gate.reason,
+        });
+        // Auth-driven only — never skip TOTP when nextLevel is aal2 (passkey stays AAL1).
+        needsChallenge = gate.outcome === "require_totp_challenge" || sessionNeedsMfaChallenge(aal);
       } catch {
         /* Fail open for non-MFA path: do not block password login if AAL probe errors. */
       }
@@ -125,6 +142,7 @@ export function LoginScreen() {
     if (!user) {
       sessionMfaProbedRef.current = false;
       postAuthOwnedRef.current = false;
+      setPrimaryAuthMethod(null);
       setMfaRequired(false);
       setMfaProbePending(false);
       return;
@@ -238,7 +256,7 @@ export function LoginScreen() {
       setError(r.error ?? "Could not sign in with a passkey. Try again or use email and password.");
       return;
     }
-    await continueAfterPrimaryAuth();
+    await continueAfterPrimaryAuth("passkey");
   }
 
   async function onSubmit(e: FormEvent) {
@@ -270,7 +288,7 @@ export function LoginScreen() {
       setError(r.error ?? "Could not sign in. Check your email and password, then try again.");
       return;
     }
-    await continueAfterPrimaryAuth();
+    await continueAfterPrimaryAuth("password");
   }
 
   const buttonLabel =
@@ -324,11 +342,12 @@ export function LoginScreen() {
         {mfaRequired && user ? (
           <div className="mt-8 space-y-3">
             <p className="text-sm font-semibold text-emerald-100/80">
-              Authenticator required for <span className="text-white">{user.email}</span>
+              {totpCopy.intro}{" "}
+              <span className="text-white">{user.email}</span>
             </p>
             <TotpChallengeForm
-              title="Enter the 6-digit code from your authenticator app"
-              submitLabel="Continue"
+              title={totpCopy.title}
+              submitLabel={totpCopy.submitLabel}
               onVerified={() => {
                 setMfaRequired(false);
                 hardNavRef.current = true;
@@ -338,6 +357,7 @@ export function LoginScreen() {
               }}
               onCancel={() => {
                 setMfaRequired(false);
+                setPrimaryAuthMethod(null);
                 setLoginPhase("idle");
                 postAuthOwnedRef.current = false;
                 void logout();

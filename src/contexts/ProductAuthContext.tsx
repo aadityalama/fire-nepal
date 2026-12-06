@@ -566,6 +566,17 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           };
         }
         console.log("[auth] Session created", { userId: authUser.id, expiresAt: session.expires_at ?? null, mode: "passkey" });
+        try {
+          const aal = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+          console.log("[auth] Passkey session assurance", {
+            currentLevel: aal.data?.currentLevel ?? null,
+            nextLevel: aal.data?.nextLevel ?? null,
+            methods: aal.data?.currentAuthenticationMethods ?? null,
+            error: aal.error?.message ?? null,
+          });
+        } catch (aalErr) {
+          console.warn("[auth] Passkey AAL probe failed", aalErr);
+        }
         const pu = mapSupabaseUser(authUser);
         setUser(pu);
         setLoading(false);

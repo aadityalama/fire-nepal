@@ -42,31 +42,31 @@ function labelsForKind(kind: ReturnType<typeof detectPlatformKind>): Pick<
       return {
         signInLabel: "Sign in with Face ID / Passkey",
         enableLabel: "Enable Face ID / Passkey",
-        hint: "Use Face ID or a saved passkey. No email or password required.",
+        hint: "Use Face ID or a saved passkey. No email or password required. If authenticator 2FA is enabled, you will confirm a 6-digit code after Face ID.",
       };
     case "android":
       return {
         signInLabel: "Sign in with Fingerprint / Passkey",
         enableLabel: "Enable Fingerprint / Passkey",
-        hint: "Use fingerprint, screen lock, or a saved passkey. No email or password required.",
+        hint: "Use fingerprint, screen lock, or a saved passkey. No email or password required. If authenticator 2FA is enabled, confirm the 6-digit code after the passkey.",
       };
     case "mac":
       return {
         signInLabel: "Sign in with Touch ID / Passkey",
         enableLabel: "Enable Touch ID / Passkey",
-        hint: "Use Touch ID or a saved passkey. No email or password required.",
+        hint: "Use Touch ID or a saved passkey. No email or password required. If authenticator 2FA is enabled, confirm the 6-digit code after Touch ID.",
       };
     case "windows":
       return {
         signInLabel: "Sign in with Windows Hello / Passkey",
         enableLabel: "Enable Windows Hello / Passkey",
-        hint: "Use Windows Hello or a saved passkey. No email or password required.",
+        hint: "Use Windows Hello or a saved passkey. No email or password required. If authenticator 2FA is enabled, confirm the 6-digit code after Windows Hello.",
       };
     default:
       return {
         signInLabel: "Sign in with Passkey",
         enableLabel: "Enable Passkey",
-        hint: "Use a passkey on this device or from your password manager. No email or password required.",
+        hint: "Use a passkey on this device or from your password manager. No email or password required. Accounts with authenticator 2FA still need the 6-digit code after the passkey.",
       };
   }
 }

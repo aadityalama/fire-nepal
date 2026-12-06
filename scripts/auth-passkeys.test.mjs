@@ -128,6 +128,8 @@ describe("passkeys wiring", () => {
     assert.match(loginScreen, /isMiddlewareProtectedNextPath/);
     assert.match(loginScreen, /TotpChallengeForm/);
     assert.match(loginScreen, /sessionNeedsMfaChallenge/);
+    assert.match(loginScreen, /evaluatePrimaryAuthWorkspaceGate/);
+    assert.match(loginScreen, /totpChallengeCopyAfterPrimaryAuth/);
     assert.match(loginScreen, /mfaRequired/);
   });
 
