@@ -107,10 +107,8 @@ export function normalizeRecurringMonthlyAmount(
 
 /**
  * Period cash for a calendar month from a source record.
- * - Recurring monthly/weekly: normalized monthly amount every month
- * - Yearly: full amount only in anniversary month
- * - Quarterly: full amount in anniversary quarter months
- * - Once: full amount only in receipt month
+ * Confirmed received cash only — never projects recurring templates into other months.
+ * Frequency only adjusts the amount inside the received month (weekly → monthly equiv).
  */
 export function periodReceivedAmount(
   amount: number,
@@ -120,25 +118,16 @@ export function periodReceivedAmount(
 ): number {
   const n = finiteNonNeg(amount);
   if (!(n > 0)) return 0;
-  const entryMonth = entryDate.slice(0, 7);
+  if (!entryDate || !entryDate.startsWith(monthKey)) return 0;
 
   switch (frequency) {
-    case "monthly":
-      return n;
     case "weekly":
       return Math.round((n * 52) / 12);
-    case "yearly": {
-      const [, month] = monthKey.split("-");
-      return entryDate.slice(5, 7) === month ? n : 0;
-    }
-    case "quarterly": {
-      const entryM = Number(entryDate.slice(5, 7));
-      const month = Number(monthKey.slice(5, 7));
-      if (!Number.isFinite(entryM) || !Number.isFinite(month) || entryM < 1 || month < 1) return 0;
-      return ((month - entryM) % 3 + 3) % 3 === 0 ? n : 0;
-    }
+    case "monthly":
+    case "yearly":
+    case "quarterly":
     case "once":
-      return entryMonth === monthKey ? n : 0;
+      return n;
     default:
       return 0;
   }

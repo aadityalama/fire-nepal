@@ -1,7 +1,24 @@
-import type { CashflowDashboardState, ExpenseCategoryKey, IncomeEntry, IncomeSourceKey } from "@/components/cashflow/types";
+import type { CashflowDashboardState, ExpenseCategoryKey, IncomeEntry } from "@/components/cashflow/types";
 import type { Expense } from "@/lib/expense-utils";
+import {
+  actualIncomeMonthKey,
+  entryAppliesToMonth as entryAppliesToMonthAsOf,
+  entryMonthlyAmount as entryMonthlyAmountAsOf,
+  sumActualIncomeForMonth,
+  sumIncomeEntriesForMonth as sumIncomeEntriesForMonthAsOf,
+  sumLegacyIncome,
+  sumVisibleIncomeSourcesForMonth as sumVisibleIncomeSourcesForMonthAsOf,
+} from "@/lib/cashflow/actual-income";
 
-import type { IncomeFrequency } from "@/lib/cashflow/income-types";
+export {
+  actualIncomeMonthKey,
+  incomeEntryReceivedMonth,
+  sumActualIncomeForMonth,
+  sumActualIncomeForMonths,
+  sumIncomeByTypeForMonth,
+  sumLegacyIncome,
+  toIsoDate,
+} from "@/lib/cashflow/actual-income";
 
 function finiteNonNeg(n: number | undefined): number {
   if (typeof n !== "number" || !Number.isFinite(n)) return 0;
@@ -9,73 +26,51 @@ function finiteNonNeg(n: number | undefined): number {
 }
 
 export function currentMonthKey(now = new Date()): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return actualIncomeMonthKey(now);
 }
 
-export function entryAppliesToMonth(entry: IncomeEntry, monthKey: string): boolean {
-  const frequency: IncomeFrequency = entry.frequency ?? (entry.repeatMonthly ? "monthly" : "once");
-  if (frequency === "monthly" || frequency === "weekly") return true;
-  if (frequency === "yearly") {
-    const [, month] = monthKey.split("-");
-    return entry.date.slice(5, 7) === month;
-  }
-  if (frequency === "quarterly") {
-    const entryM = Number(entry.date.slice(5, 7));
-    const month = Number(monthKey.slice(5, 7));
-    if (!Number.isFinite(entryM) || !Number.isFinite(month) || entryM < 1 || month < 1) return false;
-    return ((month - entryM) % 3 + 3) % 3 === 0;
-  }
-  return entry.date.startsWith(monthKey);
+/**
+ * Whether a recorded income entry is confirmed actual income for `monthKey`.
+ * Frequency is metadata only — never projects recurring templates across months.
+ */
+export function entryAppliesToMonth(entry: IncomeEntry, monthKey: string, asOf: Date = new Date()): boolean {
+  return entryAppliesToMonthAsOf(entry, monthKey, asOf);
 }
 
 /**
  * Amount this income entry contributes to a calendar month's cashflow total.
  * Must match what Income Sources cards show for that month:
- * - once / monthly / yearly (anniversary month only): full recorded amount
- * - weekly: ~4 weeks (monthly equivalent)
- *
- * Yearly is NOT divided by 12 here — cash arrives (and is listed) as a lump sum
- * in the anniversary month only via `entryAppliesToMonth`.
+ * - received-month attribution for every frequency
+ * - weekly: ~4 weeks (monthly equivalent) in the received month only
  */
-export function entryMonthlyAmount(entry: IncomeEntry, monthKey: string): number {
-  if (!entryAppliesToMonth(entry, monthKey)) return 0;
-  const frequency: IncomeFrequency = entry.frequency ?? (entry.repeatMonthly ? "monthly" : "once");
-  const amount = finiteNonNeg(entry.amount);
-  if (frequency === "weekly") return Math.round(amount * 4);
-  return amount;
+export function entryMonthlyAmount(entry: IncomeEntry, monthKey: string, asOf: Date = new Date()): number {
+  return entryMonthlyAmountAsOf(entry, monthKey, asOf);
 }
 
-export function sumIncomeEntriesForMonth(state: CashflowDashboardState, monthKey = currentMonthKey()): number {
-  const entries = state.incomeEntries ?? [];
-  return entries.reduce((acc, entry) => acc + entryMonthlyAmount(entry, monthKey), 0);
+export function sumIncomeEntriesForMonth(
+  state: CashflowDashboardState,
+  monthKey = currentMonthKey(),
+  asOf: Date = new Date(),
+): number {
+  return sumIncomeEntriesForMonthAsOf(state, monthKey, asOf);
 }
 
 /** Sum of period amounts for the same income entries Income Sources lists this month. */
 export function sumVisibleIncomeSourcesForMonth(
   state: CashflowDashboardState,
   monthKey = currentMonthKey(),
+  asOf: Date = new Date(),
 ): number {
-  return (state.incomeEntries ?? [])
-    .filter((entry) => entryAppliesToMonth(entry, monthKey))
-    .reduce((acc, entry) => acc + entryMonthlyAmount(entry, monthKey), 0);
+  return sumVisibleIncomeSourcesForMonthAsOf(state, monthKey, asOf);
 }
 
-export function sumLegacyIncome(state: CashflowDashboardState): number {
-  const keys: IncomeSourceKey[] = [
-    "salary",
-    "overtime",
-    "rentalIncome",
-    "dividendIncome",
-    "depositInterestIncome",
-    "freelanceIncome",
-    "businessIncome",
-    "socialMediaIncome",
-  ];
-  return keys.reduce((acc, k) => acc + finiteNonNeg(state.income[k]), 0);
-}
-
-export function sumIncome(state: CashflowDashboardState, monthKey = currentMonthKey()): number {
-  return sumIncomeEntriesForMonth(state, monthKey) + sumLegacyIncome(state);
+/** Canonical monthly income — dated actuals (+ legacy only when no dated entries). */
+export function sumIncome(
+  state: CashflowDashboardState,
+  monthKey = currentMonthKey(),
+  asOf: Date = new Date(),
+): number {
+  return sumActualIncomeForMonth(state, monthKey, asOf);
 }
 
 /** Sum expense transactions recorded in the Expense module for a calendar month. */
@@ -130,15 +125,25 @@ export function coverageMonths(state: CashflowDashboardState): number | null {
   return reserve / burn;
 }
 
-export function savingsRatePct(state: CashflowDashboardState, autoExpenseTotal?: number, monthKey = currentMonthKey()): number | null {
-  const inc = sumIncome(state, monthKey);
+export function savingsRatePct(
+  state: CashflowDashboardState,
+  autoExpenseTotal?: number,
+  monthKey = currentMonthKey(),
+  asOf: Date = new Date(),
+): number | null {
+  const inc = sumIncome(state, monthKey, asOf);
   if (inc <= 0) return null;
   const burn = monthlyBurn(state, autoExpenseTotal);
   return ((inc - burn) / inc) * 100;
 }
 
-export function investableCashflow(state: CashflowDashboardState, autoExpenseTotal?: number, monthKey = currentMonthKey()): number {
-  return sumIncome(state, monthKey) - monthlyBurn(state, autoExpenseTotal);
+export function investableCashflow(
+  state: CashflowDashboardState,
+  autoExpenseTotal?: number,
+  monthKey = currentMonthKey(),
+  asOf: Date = new Date(),
+): number {
+  return sumIncome(state, monthKey, asOf) - monthlyBurn(state, autoExpenseTotal);
 }
 
 /**
@@ -149,8 +154,7 @@ export function fireSpeedScore(state: CashflowDashboardState): number | null {
   const sr = savingsRatePct(state);
   if (sr === null) return null;
   const cov = coverageMonths(state);
-  const runwayPts =
-    cov === null ? 0 : Math.min(25, (Math.min(cov, 12) / 12) * 25);
+  const runwayPts = cov === null ? 0 : Math.min(25, (Math.min(cov, 12) / 12) * 25);
   const savingsPts = Math.min(75, Math.max(0, sr) * 0.75);
   return Math.round(Math.min(100, savingsPts + runwayPts));
 }

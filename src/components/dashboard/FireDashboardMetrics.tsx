@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { CashflowDashboardState } from "@/components/cashflow/types";
+import { monthlyBurn, sumIncome } from "@/components/cashflow/cashflow-metrics";
 import {
   computeWealthTotals,
   fireReadinessScore,
@@ -12,14 +12,6 @@ import { amountToNpr, FALLBACK_USD_PER_NPR, fetchNprCrossRates } from "@/lib/por
 import { normalizeGoldSilverPriceResponse } from "@/lib/market/normalize-gold-silver-price-response";
 import type { GoldSilverPriceResponse } from "@/types/market/bullion";
 import { useUnifiedFireSummary } from "@/lib/fire-nepal/use-unified-fire-summary";
-
-function sumIncome(cf: CashflowDashboardState): number {
-  return Object.values(cf.income).reduce<number>((a, v) => a + (typeof v === "number" && v > 0 ? v : 0), 0);
-}
-
-function sumExpenses(cf: CashflowDashboardState): number {
-  return Object.values(cf.expenses).reduce<number>((a, v) => a + (typeof v === "number" && v > 0 ? v : 0), 0);
-}
 
 function fmtNpr(n: number): string {
   return new Intl.NumberFormat("en-NP", { maximumFractionDigits: 0 }).format(Math.round(n));
@@ -96,7 +88,7 @@ export function FireDashboardMetrics({
   }, [portfolio, krwPerNpr, usdPerNpr, refreshKey, bullionSpot]);
 
   const income = useMemo(() => sumIncome(cashflow), [cashflow]);
-  const expenses = useMemo(() => sumExpenses(cashflow), [cashflow]);
+  const expenses = useMemo(() => monthlyBurn(cashflow), [cashflow]);
   const savingsRate = useMemo(() => {
     if (income <= 0) return null;
     return Math.max(0, Math.min(100, ((income - expenses) / income) * 100));

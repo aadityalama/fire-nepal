@@ -6,8 +6,10 @@
 
 import {
   currentMonthKey,
+  entryAppliesToMonth,
   entryMonthlyAmount,
-  sumLegacyIncome,
+  incomeEntryReceivedMonth,
+  sumActualIncomeForMonth,
 } from "@/components/cashflow/cashflow-metrics";
 import type { CashflowDashboardState, IncomeEntry } from "@/components/cashflow/types";
 import { CASHFLOW_INCOME_TYPES, type CashflowIncomeTypeId } from "@/lib/cashflow/income-types";
@@ -226,33 +228,25 @@ export function resolveHistoricalRange(
   }
 }
 
-/** Entry start month — recurring income does not apply before this. */
+/** Received month for an income entry (alias kept for existing tests/callers). */
 export function incomeEntryStartMonth(entry: IncomeEntry): MonthKey {
-  if (entry.date && /^\d{4}-\d{2}/.test(entry.date)) return entry.date.slice(0, 7);
+  const received = incomeEntryReceivedMonth(entry);
+  if (received) return received;
   if (entry.createdAt && /^\d{4}-\d{2}/.test(entry.createdAt)) return entry.createdAt.slice(0, 7);
   return currentMonthKey();
 }
 
 /**
- * Historical monthly income from cashflow entries.
- * Recurring monthly/weekly income only counts from the entry's start month forward (never before).
- * Legacy income buckets only apply to the current calendar month.
+ * Historical monthly income — same actual-income engine as Cashflow.
+ * Counts dated entries only in their received month; never projects recurring templates.
+ * Legacy buckets apply only when there are no dated entries, and only for the as-of month.
  */
 export function historicalIncomeForMonth(
   state: CashflowDashboardState,
   monthKey: MonthKey,
   now = new Date(),
 ): number {
-  const entries = state.incomeEntries ?? [];
-  let total = 0;
-  for (const entry of entries) {
-    if (compareMonthKeys(monthKey, incomeEntryStartMonth(entry)) < 0) continue;
-    total += entryMonthlyAmount(entry, monthKey);
-  }
-  if (monthKey === toMonthKey(now)) {
-    total += sumLegacyIncome(state);
-  }
-  return total;
+  return sumActualIncomeForMonth(state, monthKey, now);
 }
 
 export function historicalIncomeBySourceForMonth(
@@ -261,14 +255,14 @@ export function historicalIncomeBySourceForMonth(
   now = new Date(),
 ): IncomeSourceBreakdownItem[] {
   const bySource = new Map<CashflowIncomeTypeId | "legacy", number>();
-  for (const entry of state.incomeEntries ?? []) {
-    if (compareMonthKeys(monthKey, incomeEntryStartMonth(entry)) < 0) continue;
-    const amount = entryMonthlyAmount(entry, monthKey);
+  const entries = state.incomeEntries ?? [];
+  for (const entry of entries) {
+    const amount = entryMonthlyAmount(entry, monthKey, now);
     if (amount <= 0) continue;
     bySource.set(entry.incomeType, (bySource.get(entry.incomeType) ?? 0) + amount);
   }
-  if (monthKey === toMonthKey(now)) {
-    const legacy = sumLegacyIncome(state);
+  if (entries.length === 0 && monthKey === toMonthKey(now)) {
+    const legacy = sumActualIncomeForMonth(state, monthKey, now);
     if (legacy > 0) bySource.set("legacy", legacy);
   }
   return Array.from(bySource.entries())
@@ -487,8 +481,7 @@ export function buildPeriodDetail(
   if (!largestIncome) {
     for (const entry of state.incomeEntries ?? []) {
       for (const mk of monthKeys) {
-        if (compareMonthKeys(mk, incomeEntryStartMonth(entry)) < 0) continue;
-        const amount = entryMonthlyAmount(entry, mk);
+        const amount = entryMonthlyAmount(entry, mk, now);
         if (amount <= 0) continue;
         if (!largestIncome || amount > largestIncome.amount) {
           largestIncome = { description: entry.name, amount, date: entry.date };
@@ -518,7 +511,7 @@ export function buildPeriodDetail(
     expenseCategories: expenseCategoryBreakdownForMonths(rows, monthKeys),
     incomeSources,
     transactionCount: periodRows.length + (state.incomeEntries ?? []).filter((entry) =>
-      monthKeys.some((mk) => compareMonthKeys(mk, incomeEntryStartMonth(entry)) >= 0 && entryMonthlyAmount(entry, mk) > 0),
+      monthKeys.some((mk) => entryAppliesToMonth(entry, mk, now) && entryMonthlyAmount(entry, mk, now) > 0),
     ).length,
     largestExpense,
     largestIncome,

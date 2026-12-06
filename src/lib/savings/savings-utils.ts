@@ -95,6 +95,16 @@ export function sortGoalsStable<T extends { sortOrder: number; createdAt: string
   });
 }
 
+/** Confirmed savings deposits recorded in a calendar month (YYYY-MM). */
+export function sumConfirmedSavingsForMonth(
+  transactions: SavingsTransaction[],
+  monthKey: string,
+): number {
+  return transactions
+    .filter((txn) => typeof txn.date === "string" && txn.date.startsWith(monthKey))
+    .reduce((sum, txn) => sum + Math.max(0, txn.amountNpr), 0);
+}
+
 export function computeDashboardSummary(goals: SavingsGoal[], transactions: SavingsTransaction[]) {
   const activeGoals = goals.filter((goal) => goal.status === "active");
   const totalSavedNpr = goals.reduce((sum, goal) => sum + Math.max(0, goal.savedAmountNpr), 0);
@@ -106,16 +116,12 @@ export function computeDashboardSummary(goals: SavingsGoal[], transactions: Savi
       .sort()[0] ?? null;
 
   const now = new Date();
-  const currentMonthKey = now.toISOString().slice(0, 7);
+  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const previousMonthKey = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}`;
 
-  const currentMonthTotal = transactions
-    .filter((txn) => txn.date.startsWith(currentMonthKey))
-    .reduce((sum, txn) => sum + txn.amountNpr, 0);
-  const previousMonthTotal = transactions
-    .filter((txn) => txn.date.startsWith(previousMonthKey))
-    .reduce((sum, txn) => sum + txn.amountNpr, 0);
+  const currentMonthTotal = sumConfirmedSavingsForMonth(transactions, currentMonthKey);
+  const previousMonthTotal = sumConfirmedSavingsForMonth(transactions, previousMonthKey);
 
   const growthPct =
     previousMonthTotal > 0

@@ -122,8 +122,43 @@ test("displayed Income Source period amounts equal Total Income (weekly uses mon
       createdAt: "2026-07-01T00:00:00.000Z",
     },
   ]);
-  const visible = getIncomeEntriesForMonth(state, MONTH_KEY);
-  const cardTotal = visible.reduce((sum, entry) => sum + entryMonthlyAmount(entry, MONTH_KEY), 0);
+  const visible = getIncomeEntriesForMonth(state, MONTH_KEY, NOW);
+  const cardTotal = visible.reduce((sum, entry) => sum + entryMonthlyAmount(entry, MONTH_KEY, NOW), 0);
   assert.equal(cardTotal, 10000 * 4 + 200000);
-  assert.equal(sumVisibleIncomeSourcesForMonth(state, MONTH_KEY), cardTotal);
+  assert.equal(sumVisibleIncomeSourcesForMonth(state, MONTH_KEY, NOW), cardTotal);
+});
+
+test("monthly salary dated in August does not appear in July Income Sources or totals", () => {
+  const state = makeState([
+    {
+      id: "july",
+      name: "July Salary",
+      amount: 376000,
+      incomeType: "salary",
+      frequency: "monthly",
+      date: "2026-07-01",
+      createdAt: "2026-07-01T00:00:00.000Z",
+    },
+    {
+      id: "aug",
+      name: "August Salary",
+      amount: 373000,
+      incomeType: "salary",
+      frequency: "monthly",
+      date: "2026-08-01",
+      createdAt: "2026-08-01T00:00:00.000Z",
+    },
+    {
+      id: "oct",
+      name: "October Salary",
+      amount: 422000,
+      incomeType: "salary",
+      frequency: "monthly",
+      date: "2026-10-01",
+      createdAt: "2026-10-01T00:00:00.000Z",
+    },
+  ]);
+  assert.equal(entryAppliesToMonth(state.incomeEntries[1], MONTH_KEY, NOW), false);
+  assert.equal(sumVisibleIncomeSourcesForMonth(state, MONTH_KEY, NOW), 376000);
+  assert.notEqual(sumVisibleIncomeSourcesForMonth(state, MONTH_KEY, NOW), 1_171_000);
 });
