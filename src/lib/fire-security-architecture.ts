@@ -20,6 +20,6 @@ export const SECURITY_ROADMAP: ReadonlyArray<{ phase: SecurityRoadmapPhase; note
   { phase: "cloud-sync-e2e", note: "Optional client keys; server never sees plaintext portfolio JSON." },
   {
     phase: "device-trust",
-    note: "Native Supabase Auth passkeys (feature-flagged) + future MFA AAL2 step-up for credential changes.",
+    note: "Native Supabase Auth passkeys (feature-flagged) + MFA AAL2 step-up for passkeys/password/admin destructive. Option B passkey→Dashboard without TOTP blocked until Auth UV claims exist.",
   },
 ];

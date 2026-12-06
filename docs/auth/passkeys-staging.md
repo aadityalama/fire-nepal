@@ -100,7 +100,9 @@ Supabase Auth currently treats passkey sign-in as **AAL1** (same class as passwo
 - Never forges AAL2 or disables TOTP for MFA-enabled accounts.
 - Still requires verified TOTP + AAL2 to add/remove passkeys (Auth-enforced).
 
-**Future:** if Supabase ships “passkey satisfies AAL2”, re-evaluate the gate in `passkey-session-assurance.ts`. Until then, the secure architecture is Face ID (first factor) + TOTP (second factor when enrolled).
+**Option B STOP:** Face ID → Dashboard without TOTP (for MFA-enrolled accounts) is **blocked** until Auth exposes verified user verification in trusted session claims. See [`passkeys-option-b-stop.md`](./passkeys-option-b-stop.md). Do not enable `FIRE_PASSKEY_LOGIN_POLICY_ENABLED` in Production.
+
+**Future:** if Supabase ships “passkey satisfies AAL2” (or verified UV in AMR/JWT), re-evaluate the gate in `passkey-session-assurance.ts` / `passkey-login-policy.ts`. Until then, the secure architecture is Face ID (first factor) + TOTP (second factor when enrolled).
 
 ### Negative checks
 

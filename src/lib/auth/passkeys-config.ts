@@ -136,4 +136,6 @@ export const PASSKEY_SECURITY_LIMITATIONS = {
     "signInWithPasskey() creates an AAL1 session. When TOTP MFA is enrolled, Auth still requires a TOTP challenge for AAL2 — the app must not skip it.",
   osPickerShowsRpId:
     "The native passkey sheet shows Supabase Auth webauthn_rp_id (e.g. firenepal.com). For dedicated staging Auth, set rp_id to passkey-staging.firenepal.com so the picker matches staging.",
+  optionBUvStop:
+    "Option B (passkey→Dashboard without login TOTP) is blocked: Auth does not expose verified user verification in trusted session claims (UserVerification preferred; UV absent from AMR/JWT). Server flag FIRE_PASSKEY_LOGIN_POLICY_ENABLED stays off in Production.",
 } as const;

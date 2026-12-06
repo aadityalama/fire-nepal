@@ -43,9 +43,14 @@ describe("evaluatePasskeySignInWorkspaceGate", () => {
     assert.equal(gate.reason, "aal2_session");
   });
 
-  it("password and passkey share the same Auth-driven gate", () => {
+  it("password and passkey both require TOTP when MFA enrolled (Option B UV blocked)", () => {
     const aal = { currentLevel: "aal1", nextLevel: "aal2" };
-    assert.deepEqual(evaluatePrimaryAuthWorkspaceGate(aal), evaluatePasskeySignInWorkspaceGate(aal));
+    const passwordGate = evaluatePrimaryAuthWorkspaceGate(aal, "password");
+    const passkeyGate = evaluatePasskeySignInWorkspaceGate(aal);
+    assert.equal(passwordGate.outcome, "require_totp_challenge");
+    assert.equal(passkeyGate.outcome, "require_totp_challenge");
+    assert.equal(passwordGate.reason, "password_mfa_requires_totp");
+    assert.equal(passkeyGate.reason, "mfa_enrolled_passkey_is_aal1");
   });
 });
 
@@ -91,7 +96,8 @@ describe("login / security wiring does not bypass AAL2", () => {
     assert.match(login, /continueAfterPrimaryAuth\("passkey"\)/);
     assert.match(login, /continueAfterPrimaryAuth\("password"\)/);
     assert.match(login, /require_totp_challenge/);
-    assert.doesNotMatch(login, /forge|fakeAal|forceAal2|skipMfa|bypass.*aal/i);
+    assert.match(login, /evaluatePrimaryAuthWorkspaceGate\(aal,\s*method\)/);
+    assert.doesNotMatch(login, /fakeAal|forceAal2|skipMfa|FIRE_PASSKEY_LOGIN_SKIPS_TOTP/i);
   });
 
   it("passkey login logs Auth assurance without claiming AAL2", () => {

@@ -8,46 +8,91 @@
  * If the account has a verified MFA factor (e.g. TOTP), Auth reports
  * `currentLevel: "aal1"` and `nextLevel: "aal2"`. The app must challenge TOTP to
  * reach AAL2. Skipping that challenge would be an application-layer bypass of MFA
- * policy and is intentionally unsupported.
+ * policy and is intentionally unsupported **until** Auth exposes verified user
+ * verification in trusted session claims (see `passkey-login-policy.ts` STOP).
  *
  * Direct Face ID → workspace (no TOTP) is therefore only secure/supported when
  * Auth reports that MFA is not required for the session (`sessionNeedsMfaChallenge`
- * is false) — typically accounts without an enrolled MFA factor.
+ * is false) — typically accounts without an enrolled MFA factor — or when a
+ * future UV-verified passkey exception is granted by `evaluatePasskeyLoginPolicy`.
  *
  * Passkey register/delete remains Auth-enforced at AAL2 once MFA is enrolled.
  */
 
 import type { MfaAssurance } from "@/lib/auth/mfa";
 import { sessionIsAal2, sessionNeedsMfaChallenge } from "@/lib/auth/mfa";
+import {
+  evaluatePasskeyLoginPolicy,
+  type TrustedSessionClaims,
+  workspaceGateFromLoginPolicy,
+} from "@/lib/auth/passkey-login-policy";
 
 export type PrimaryAuthMethod = "password" | "passkey";
 
 export type PasskeySignInWorkspaceGate =
   | {
       outcome: "open_workspace";
-      reason: "aal2_session" | "no_mfa_enrolled";
+      reason: "aal2_session" | "no_mfa_enrolled" | "passkey_uv_verified_exception";
     }
   | {
       outcome: "require_totp_challenge";
-      reason: "mfa_enrolled_passkey_is_aal1";
+      reason: string;
     };
 
 /**
  * Decide post-passkey UI from Auth AAL only — never invents AAL2.
+ * Without trusted UV claims, MFA-enrolled passkey sessions still require TOTP.
  */
-export function evaluatePasskeySignInWorkspaceGate(aal: MfaAssurance): PasskeySignInWorkspaceGate {
-  if (sessionIsAal2(aal)) {
-    return { outcome: "open_workspace", reason: "aal2_session" };
+export function evaluatePasskeySignInWorkspaceGate(
+  aal: MfaAssurance,
+  claims: TrustedSessionClaims = {},
+): PasskeySignInWorkspaceGate {
+  const decision = evaluatePasskeyLoginPolicy({
+    aal,
+    claims: {
+      ...claims,
+      // Prefer explicit AMR when provided; otherwise assume passkey path caller.
+      amr: claims.amr?.length ? claims.amr : [{ method: "passkey" }],
+    },
+    clientMethodHint: "passkey",
+  });
+  const mapped = workspaceGateFromLoginPolicy(decision);
+  if (mapped.outcome === "open_workspace") {
+    if (mapped.reason === "passkey_uv_verified_exception") {
+      return { outcome: "open_workspace", reason: "passkey_uv_verified_exception" };
+    }
+    if (mapped.reason === "aal2_session") {
+      return { outcome: "open_workspace", reason: "aal2_session" };
+    }
+    return { outcome: "open_workspace", reason: "no_mfa_enrolled" };
   }
-  if (sessionNeedsMfaChallenge(aal)) {
+  // Preserve legacy reason string for MFA+passkey AAL1 when policy fails closed.
+  if (sessionNeedsMfaChallenge(aal) && !sessionIsAal2(aal)) {
     return { outcome: "require_totp_challenge", reason: "mfa_enrolled_passkey_is_aal1" };
   }
-  return { outcome: "open_workspace", reason: "no_mfa_enrolled" };
+  return { outcome: "require_totp_challenge", reason: mapped.reason };
 }
 
-/** Same gate used after password or passkey primary auth. */
-export function evaluatePrimaryAuthWorkspaceGate(aal: MfaAssurance): PasskeySignInWorkspaceGate {
-  return evaluatePasskeySignInWorkspaceGate(aal);
+/**
+ * Post-primary-auth gate. Password path never receives the passkey login exception.
+ * Passkey path may only skip TOTP when `evaluatePasskeyLoginPolicy` grants it
+ * (requires server UV claims — currently unavailable → TOTP retained).
+ */
+export function evaluatePrimaryAuthWorkspaceGate(
+  aal: MfaAssurance,
+  method: PrimaryAuthMethod = "password",
+  claims: TrustedSessionClaims = {},
+): PasskeySignInWorkspaceGate {
+  if (method === "password") {
+    if (sessionIsAal2(aal)) {
+      return { outcome: "open_workspace", reason: "aal2_session" };
+    }
+    if (sessionNeedsMfaChallenge(aal)) {
+      return { outcome: "require_totp_challenge", reason: "password_mfa_requires_totp" };
+    }
+    return { outcome: "open_workspace", reason: "no_mfa_enrolled" };
+  }
+  return evaluatePasskeySignInWorkspaceGate(aal, claims);
 }
 
 export function totpChallengeCopyAfterPrimaryAuth(method: PrimaryAuthMethod): {
@@ -80,4 +125,6 @@ export const PASSKEY_AAL_LIMITATION = {
     "FIRE Nepal does not forge AAL2, skip MFA challenges, or weaken Auth server enforcement for passkey management.",
   futureAuthSetting:
     "If Supabase adds a project setting for passkeys to satisfy AAL2, revisit this gate — until then keep TOTP after passkey when nextLevel is aal2.",
+  optionBUvStop:
+    "Option B passkey→Dashboard without TOTP stays blocked until Auth exposes verified user verification in trusted session claims (supabase/auth#2907).",
 } as const;

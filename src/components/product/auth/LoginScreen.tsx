@@ -81,7 +81,9 @@ export function LoginScreen() {
     if (authMode === "supabase") {
       try {
         const aal = await getMfaAssurance();
-        const gate = evaluatePrimaryAuthWorkspaceGate(aal);
+        // Method-aware gate: password never uses passkey exception; passkey exception
+        // stays fail-closed until Auth emits verified UV in trusted claims.
+        const gate = evaluatePrimaryAuthWorkspaceGate(aal, method);
         console.log("[auth] Post-primary AAL gate", {
           method,
           currentLevel: aal.currentLevel,
@@ -89,7 +91,7 @@ export function LoginScreen() {
           outcome: gate.outcome,
           reason: gate.reason,
         });
-        // Auth-driven only — never skip TOTP when nextLevel is aal2 (passkey stays AAL1).
+        // Auth-driven only — Option B UV exception is blocked today (no trusted UV claims).
         needsChallenge = gate.outcome === "require_totp_challenge" || sessionNeedsMfaChallenge(aal);
       } catch {
         /* Fail open for non-MFA path: do not block password login if AAL probe errors. */
