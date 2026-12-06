@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 import { runMembershipRenewalRemindersCron } from "@/lib/membership-renewal-reminders/cron-dispatch";
 import {
   upsertMembershipRenewalRemindersCronHealth,
@@ -51,6 +52,9 @@ export const maxDuration = 300;
  * When `CRON_SECRET` is set on the project, Vercel sends `Authorization: Bearer <CRON_SECRET>`.
  */
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const secret = process.env.CRON_SECRET?.trim();
   if (secret) {
     const auth = request.headers.get("authorization");

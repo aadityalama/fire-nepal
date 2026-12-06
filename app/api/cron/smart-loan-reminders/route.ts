@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 import { dispatchSmartLoanReminders, type SmartLoanReminderInput } from "@/lib/smart-loan/reminders";
 
 function readCronLoans() {
@@ -14,6 +15,9 @@ function readCronLoans() {
  *   curl -H "Authorization: Bearer $CRON_SECRET" https://your-domain/api/cron/smart-loan-reminders
  */
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const secret = process.env.CRON_SECRET;
   if (secret) {
     const auth = request.headers.get("authorization");

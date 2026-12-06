@@ -47,3 +47,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .env*
+# Allow committed staging env *example* (no secrets)
+!.env.staging.local.example

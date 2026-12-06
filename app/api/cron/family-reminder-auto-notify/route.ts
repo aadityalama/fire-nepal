@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 
 /**
  * Optional automatic family notifications for shares with auto_notify_family=true.
@@ -8,6 +9,9 @@ import { NextResponse } from "next/server";
  * Elite policy + migration apply. Current handler is a safe no-op probe.
  */
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const auth = request.headers.get("authorization") || "";
   const secret = process.env.CRON_SECRET?.trim();
   if (!secret || auth !== `Bearer ${secret}`) {

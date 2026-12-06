@@ -1,6 +1,14 @@
 /**
  * Shared Resend HTTP client (auth verification + smart-loan reminders).
+ *
+ * Passkey staging Preview is fail-closed: no outbound Resend even if an API key
+ * is inherited. Supabase Auth emails (signup / recovery / MFA) are unaffected.
  */
+
+import {
+  evaluatePasskeyStagingSideEffects,
+  isPasskeyStagingSideEffectsBlocked,
+} from "@/lib/passkey-staging-isolation";
 
 export type ResendEmailPayload = {
   from: string;
@@ -27,7 +35,26 @@ export function isResendApiKeyConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY?.trim());
 }
 
+/** True when a key is present and Passkey staging isolation is not blocking outbound mail. */
+export function isOutboundResendAllowed(): boolean {
+  return isResendApiKeyConfigured() && !isPasskeyStagingSideEffectsBlocked();
+}
+
 export async function sendEmailViaResend(payload: ResendEmailPayload): Promise<ResendSendResult> {
+  const isolation = evaluatePasskeyStagingSideEffects();
+  if (isolation.blocked) {
+    console.info("[resend] blocked on Passkey staging", {
+      reason: isolation.reason,
+      to: payload.to,
+      subject: payload.subject,
+    });
+    return {
+      ok: false,
+      status: 0,
+      message: `Outbound Resend blocked on Passkey staging (${isolation.reason})`,
+    };
+  }
+
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) {
     console.error("[resend] RESEND_API_KEY is not configured");

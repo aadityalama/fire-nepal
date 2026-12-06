@@ -2,7 +2,6 @@
 
 import {
   Fingerprint,
-  KeyRound,
   LogOut as LogOutIcon,
   MonitorSmartphone,
   Shield,
@@ -11,9 +10,14 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { TotpChallengeForm } from "@/components/auth/TotpChallengeForm";
+import { PasskeysSecuritySection } from "@/components/dashboard/PasskeysSecuritySection";
+import { TotpMfaSecuritySection } from "@/components/dashboard/TotpMfaSecuritySection";
 import { EncryptionBadge, ProtectedDashboardLabel, SecureSessionPill } from "@/components/security/SecurityUi";
 import { SecurityAlertCards } from "@/components/security/SecurityAlertCards";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
+import { mapMfaError } from "@/lib/auth/mfa";
+import { requireAal2OrChallengeTotp } from "@/lib/auth/require-aal2";
 import { SECURITY_ARCHITECTURE_VERSION, SECURITY_ROADMAP } from "@/lib/fire-security-architecture";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser-client";
 
@@ -24,12 +28,26 @@ export function FireSecurityDashboardPage() {
   const [pw2, setPw2] = useState("");
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
+  const [pwNeedsAal2, setPwNeedsAal2] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const q = new URLSearchParams(window.location.search);
     setShowRecoveryBanner(q.get("pw") === "1");
   }, []);
+
+  const runPasswordUpdate = useCallback(async () => {
+    const sb = getSupabaseBrowserClient();
+    const { error } = await sb.auth.updateUser({ password: pw1 });
+    if (error) {
+      setPwMsg(error.message);
+      return;
+    }
+    setPwMsg("Password updated. You can continue using this session.");
+    setPw1("");
+    setPw2("");
+    setPwNeedsAal2(false);
+  }, [pw1]);
 
   const onPasswordSubmit = useCallback(
     async (e: FormEvent) => {
@@ -46,17 +64,19 @@ export function FireSecurityDashboardPage() {
         setPwBusy(true);
         setPwMsg(null);
         try {
-          const sb = getSupabaseBrowserClient();
-          const { error } = await sb.auth.updateUser({ password: pw1 });
-          if (error) {
-            setPwMsg(error.message);
+          const stepUp = await requireAal2OrChallengeTotp("password_change");
+          if (stepUp.status === "challenge_required") {
+            setPwNeedsAal2(true);
+            setPwMsg("Verify your authenticator to change your password (AAL2).");
             return;
           }
-          setPwMsg("Password updated. You can continue using this session.");
-          setPw1("");
-          setPw2("");
+          if (stepUp.status === "blocked") {
+            setPwMsg("Could not verify session assurance. Sign in again and retry.");
+            return;
+          }
+          await runPasswordUpdate();
         } catch (err) {
-          setPwMsg(err instanceof Error ? err.message : "Could not update password.");
+          setPwMsg(mapMfaError(err));
         } finally {
           setPwBusy(false);
         }
@@ -68,7 +88,7 @@ export function FireSecurityDashboardPage() {
       setPw1("");
       setPw2("");
     },
-    [pw1, pw2, authMode],
+    [pw1, pw2, authMode, runPasswordUpdate],
   );
 
   if (!user) {
@@ -145,55 +165,77 @@ export function FireSecurityDashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-6 backdrop-blur-xl">
-          <h2 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">Two-factor (2FA)</h2>
-          <p className="mt-3 text-sm text-zinc-400">
-            TOTP / passkeys placeholder. Enable will require authenticator app or hardware key in production.
-          </p>
-          <button
-            type="button"
-            disabled
-            className="mt-4 w-full rounded-xl border border-white/10 bg-white/5 py-3 text-sm font-black text-zinc-500"
-          >
-            Enable 2FA (coming soon)
-          </button>
+        <div id="totp-mfa" className="min-w-0">
+          <TotpMfaSecuritySection />
         </div>
       </div>
 
+      <PasskeysSecuritySection />
+
       <div className="rounded-2xl border border-white/10 bg-[#04140f]/80 p-6 backdrop-blur-xl">
         <h2 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">Change password</h2>
-        <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={onPasswordSubmit}>
-          <label className="block sm:col-span-2">
-            <span className="text-[11px] font-black uppercase text-emerald-200/45">New password</span>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={pw1}
-              onChange={(e) => setPw1(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm text-white outline-none ring-emerald-500/30 focus:ring-2"
-            />
-          </label>
-          <label className="block sm:col-span-2">
-            <span className="text-[11px] font-black uppercase text-emerald-200/45">Confirm password</span>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={pw2}
-              onChange={(e) => setPw2(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm text-white outline-none ring-emerald-500/30 focus:ring-2"
-            />
-          </label>
-          <div className="sm:col-span-2">
-            <button
-              type="submit"
+        <p className="mt-2 text-xs text-zinc-400">
+          When authenticator 2FA is enrolled, changing your password requires a real AAL2 step-up (TOTP). FIRE Nepal
+          never forges AAL2.
+        </p>
+        {pwNeedsAal2 ? (
+          <div className="mt-4">
+            <TotpChallengeForm
+              title="Verify authenticator (AAL2) to change password"
+              submitLabel="Verify and update password"
+              onVerified={async () => {
+                setPwBusy(true);
+                setPwMsg(null);
+                try {
+                  await runPasswordUpdate();
+                } catch (err) {
+                  setPwMsg(mapMfaError(err));
+                } finally {
+                  setPwBusy(false);
+                }
+              }}
+              onCancel={() => {
+                setPwNeedsAal2(false);
+                setPwMsg(null);
+              }}
               disabled={pwBusy}
-              className="rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-5 py-3 text-sm font-black text-emerald-950 shadow-lg disabled:opacity-50"
-            >
-              {pwBusy ? "Updating…" : "Update password"}
-            </button>
-            {pwMsg ? <p className="mt-3 text-sm font-semibold text-emerald-300">{pwMsg}</p> : null}
+            />
           </div>
-        </form>
+        ) : (
+          <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={onPasswordSubmit}>
+            <label className="block sm:col-span-2">
+              <span className="text-[11px] font-black uppercase text-emerald-200/45">New password</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={pw1}
+                onChange={(e) => setPw1(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm text-white outline-none ring-emerald-500/30 focus:ring-2"
+              />
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-[11px] font-black uppercase text-emerald-200/45">Confirm password</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={pw2}
+                onChange={(e) => setPw2(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm text-white outline-none ring-emerald-500/30 focus:ring-2"
+              />
+            </label>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={pwBusy}
+                className="rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 px-5 py-3 text-sm font-black text-emerald-950 shadow-lg disabled:opacity-50"
+              >
+                {pwBusy ? "Updating…" : "Update password"}
+              </button>
+              {pwMsg ? <p className="mt-3 text-sm font-semibold text-emerald-300">{pwMsg}</p> : null}
+            </div>
+          </form>
+        )}
+        {pwNeedsAal2 && pwMsg ? <p className="mt-3 text-sm font-semibold text-emerald-300">{pwMsg}</p> : null}
       </div>
 
       <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-6 backdrop-blur-xl">

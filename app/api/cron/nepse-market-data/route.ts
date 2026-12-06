@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 import {
   backfillEodHistory,
   createMarketDataServiceClient,
@@ -50,6 +51,9 @@ function kathmanduSyncMode(now = new Date()): "preopen" | "postclose" | "weekly_
 }
 
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const secret = process.env.CRON_SECRET?.trim();
   if (secret) {
     const auth = request.headers.get("authorization");

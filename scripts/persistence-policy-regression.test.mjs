@@ -141,7 +141,7 @@ test("Portfolio authenticated hydrate does not loadWealthPortfolioState as sourc
 test("useCloudDocumentState and user_module_snapshots module keys exist", () => {
   const hook = read("src/hooks/useCloudDocumentState.ts");
   const keys = read("src/lib/module-snapshots/keys.ts");
-  const migration = read("supabase/migrations/20260807120000_user_module_snapshots.sql");
+  const migration = read("supabase/migrations/20260807120100_user_module_snapshots.sql");
   assert.match(hook, /export function useCloudDocumentState/);
   assert.match(hook, /fetchModuleSnapshot/);
   assert.match(hook, /saveModuleSnapshotToCloud/);

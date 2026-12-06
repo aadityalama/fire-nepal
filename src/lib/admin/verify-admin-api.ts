@@ -1,6 +1,7 @@
 import "server-only";
 
 import { NextResponse } from "next/server";
+import { requireAal2ForSensitiveApi } from "@/lib/auth/require-aal2-server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
@@ -35,13 +36,18 @@ export async function requireAdminApi(): Promise<
   return { userId: user.id, role };
 }
 
-/** Destructive membership actions (permanent account removal). */
+/**
+ * Destructive membership actions (permanent account removal).
+ * When the admin account has MFA enrolled, requires real Auth AAL2 — never forged.
+ */
 export async function requireSuperAdminApi(): Promise<{ userId: string } | NextResponse> {
   const gate = await requireAdminApi();
   if (gate instanceof NextResponse) return gate;
   if (gate.role !== "super_admin") {
     return NextResponse.json({ error: "Super admin only" }, { status: 403 });
   }
+  const aal = await requireAal2ForSensitiveApi("admin_destructive");
+  if (aal instanceof NextResponse) return aal;
   return { userId: gate.userId };
 }
 

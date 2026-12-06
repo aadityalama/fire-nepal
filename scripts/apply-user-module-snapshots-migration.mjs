@@ -22,7 +22,7 @@ loadDotEnvLocal();
 process.env.SUPABASE_CLI_DISABLE_TELEMETRY = "1";
 process.env.DO_NOT_TRACK = "1";
 
-const migrationFile = "20260807120000_user_module_snapshots.sql";
+const migrationFile = "20260807120100_user_module_snapshots.sql";
 const DEFAULT_PROJECT_REF = "mnxxcewvgnohsavojdzu";
 
 function resolveDbUrl() {
