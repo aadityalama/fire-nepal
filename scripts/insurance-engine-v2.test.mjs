@@ -285,3 +285,109 @@ test("yearly budget normalizes to monthly without double-counting investment cat
   assert.equal(basis.continuingMonthlyNpr, 10_000);
   assert.ok(!basis.lines.some((l) => l.id === "invest" && l.selectedForContinuing));
 });
+
+test("pre-merge: life need and all gaps are never negative", () => {
+  const income = computeStableIncomeBasis(defaultCashflowState());
+  const family = confirmedFamily({
+    confirmedSurvivorIncomeMonthlyNpr: 500_000, // far above continuing spend
+    confirmedCriticalBenefitsNpr: 50_000_000,
+    disabilityBenefitMonthlyNpr: 500_000,
+  });
+  const records = [budget({ id: "rent", amountNpr: 50_000 }), budget({ id: "food", amountNpr: 30_000 })];
+  const budgetBasis = computeInsuranceBudgetBasis(records, family);
+  const policies = [
+    policy({ id: "life", type: "life", coverageAmountNpr: 100_000_000, premiumNpr: 12_000, paymentFrequency: "yearly" }),
+    policy({ id: "ci", type: "critical_illness", coverageAmountNpr: 80_000_000, premiumNpr: 12_000, paymentFrequency: "yearly" }),
+    policy({ id: "health", type: "health", coverageAmountNpr: 80_000_000, premiumNpr: 12_000, paymentFrequency: "yearly" }),
+  ];
+  const rec = computeInsuranceRecommendationV2({ policies, income, budget: budgetBasis, family });
+  assert.ok(rec.lifeNeedNpr != null && rec.lifeNeedNpr >= 0);
+  for (const p of rec.pillars) {
+    if (p.gapNpr != null) assert.ok(p.gapNpr >= 0, `${p.id} gap must be ≥ 0`);
+    if (p.requiredNpr != null) assert.ok(p.requiredNpr >= 0, `${p.id} need must be ≥ 0`);
+  }
+  assert.equal(rec.lifeGapNpr, 0);
+});
+
+test("pre-merge: CI and disability benefits deducted once via eligible cover (gross requirements)", () => {
+  const income = computeStableIncomeBasis(defaultCashflowState());
+  const family = confirmedFamily({
+    recoveryMonths: 12,
+    uncoveredTreatmentCostNpr: 1_000_000,
+    confirmedCriticalBenefitsNpr: 400_000, // non-policy
+    disabilityMonths: 24,
+    disabilityBenefitMonthlyNpr: 20_000,
+  });
+  const records = [budget({ id: "rent", amountNpr: 50_000 }), budget({ id: "food", amountNpr: 30_000 })];
+  const budgetBasis = computeInsuranceBudgetBasis(records, family);
+  const policies = [
+    policy({ id: "ci", type: "critical_illness", coverageAmountNpr: 600_000, premiumNpr: 12_000, paymentFrequency: "yearly" }),
+  ];
+  const rec = computeInsuranceRecommendationV2({ policies, income, budget: budgetBasis, family });
+
+  // Gross CI = 80k*12 + 1M = 1,960,000 (benefits NOT subtracted from gross need)
+  assert.equal(rec.criticalNeedNpr, 80_000 * 12 + 1_000_000);
+  const ci = rec.pillars.find((p) => p.id === "critical_illness");
+  // Eligible counted once: policy CI + confirmed non-policy benefits
+  assert.equal(ci.existingNpr, 600_000 + 400_000);
+  assert.equal(rec.criticalGapNpr, 1_960_000 - 1_000_000);
+  // Score uses gross requirement (not net-of-benefits) so fill is eligible/gross
+  assert.equal(ci.fillPct, Math.min(100, Math.round((1_000_000 / 1_960_000) * 100)));
+  // Old double-path would use required = gross - benefits and fill = policy / net
+  assert.notEqual(ci.fillPct, Math.min(100, Math.round((600_000 / (1_960_000 - 400_000)) * 100)));
+
+  // Gross disability = 80k*24 = 1,920,000; eligible = 20k*24 = 480,000; gap = 1,440,000
+  assert.equal(rec.disabilityNeedNpr, 80_000 * 24);
+  const dis = rec.pillars.find((p) => p.id === "disability");
+  assert.equal(dis.existingNpr, 20_000 * 24);
+  assert.equal(rec.disabilityGapNpr, 1_920_000 - 480_000);
+  assert.equal(dis.fillPct, Math.min(100, Math.round((480_000 / 1_920_000) * 100)));
+  // Old path embedded benefits in need → fill would be 0/net or wrong
+  assert.notEqual(rec.disabilityNeedNpr, Math.max(0, 80_000 - 20_000) * 24);
+});
+
+test("pre-merge: Budget Planner insurance premiums excluded from continuing; affordability uses policies only", () => {
+  const family = confirmedFamily({
+    continuingExpenseRecordIds: ["rent", "food", "prem"],
+    insuranceBudgetMonthlyNpr: 25_000,
+  });
+  const records = [
+    budget({ id: "rent", amountNpr: 50_000, category: "Rent" }),
+    budget({ id: "food", amountNpr: 30_000, category: "Food" }),
+    budget({ id: "prem", amountNpr: 20_000, category: "Insurance" }),
+  ];
+  const basis = computeInsuranceBudgetBasis(records, family);
+  assert.equal(basis.continuingMonthlyNpr, 80_000, "insurance premium line must not enter continuing spend");
+  assert.ok(!basis.lines.some((l) => l.id === "prem"));
+
+  const income = computeStableIncomeBasis(defaultCashflowState());
+  const policies = [
+    policy({ id: "life", type: "life", coverageAmountNpr: 1_000_000, premiumNpr: 12_000, paymentFrequency: "yearly" }),
+  ];
+  const rec = computeInsuranceRecommendationV2({ policies, income, budget: basis, family });
+  assert.equal(rec.affordability.currentMonthlyRecurringNpr, 1_000);
+  assert.equal(rec.affordability.availableAdditionalBudgetMonthlyNpr, 24_000);
+  // Life need uses 80k continuing — not 100k that would include premiums twice
+  assert.equal(rec.lifeNeedNpr, 80_000 * 12 * 10);
+});
+
+test("pre-merge: family profile storage keys are isolated per authenticated user", async () => {
+  const { insuranceFamilyProfileStorageKey, sanitizeInsuranceFamilyProfile } = await import(
+    "../src/lib/insurance/insurance-family-profile.ts"
+  );
+  const a = insuranceFamilyProfileStorageKey("user-aaa");
+  const b = insuranceFamilyProfileStorageKey("user-bbb");
+  assert.notEqual(a, b);
+  assert.match(a, /user:user-aaa$/);
+  const dirty = sanitizeInsuranceFamilyProfile({
+    confirmed: true,
+    dependentAdults: -3,
+    dependentChildren: 2.7,
+    protectionYears: "10",
+    continuingExpenseRecordIds: ["ok", "", 12, "keep"],
+  });
+  assert.equal(dirty.dependentAdults, 0);
+  assert.equal(dirty.dependentChildren, 3);
+  assert.equal(dirty.protectionYears, 10);
+  assert.deepEqual(dirty.continuingExpenseRecordIds, ["ok", "keep"]);
+});

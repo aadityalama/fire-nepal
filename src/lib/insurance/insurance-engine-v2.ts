@@ -256,6 +256,9 @@ export function computeInsuranceRecommendationV2(args: {
   });
 
   // --- Critical illness ---
+  // Gross need = continuing × recovery + uncovered treatment.
+  // Eligible cover = existing CI policies + confirmed NON-policy benefits (employer/public/other).
+  // Benefits are applied once via eligible cover — never subtracted from the gross need first.
   const ciReasons: string[] = [];
   let ciIncomplete = false;
   if (!family.confirmed) {
@@ -274,6 +277,8 @@ export function computeInsuranceRecommendationV2(args: {
     ciIncomplete = true;
     ciReasons.push("Enter estimated uncovered treatment costs.");
   }
+  const confirmedNonPolicyCiBenefits = finiteNonNeg(family.confirmedCriticalBenefitsNpr);
+  const eligibleCiCover = existingCi + confirmedNonPolicyCiBenefits;
   const ciNeed =
     !ciIncomplete &&
     family.recoveryMonths != null &&
@@ -282,9 +287,7 @@ export function computeInsuranceRecommendationV2(args: {
       ? Math.max(
           0,
           Math.round(
-            budget.continuingMonthlyNpr * family.recoveryMonths +
-              family.uncoveredTreatmentCostNpr -
-              finiteNonNeg(family.confirmedCriticalBenefitsNpr),
+            budget.continuingMonthlyNpr * family.recoveryMonths + family.uncoveredTreatmentCostNpr,
           ),
         )
       : null;
@@ -296,12 +299,15 @@ export function computeInsuranceRecommendationV2(args: {
     incomplete: ciIncomplete,
     incompleteReasons: ciReasons,
     requiredNpr: ciNeed,
-    existingNpr: existingCi,
+    existingNpr: eligibleCiCover,
     formulaSummary:
-      "Essential spending × recovery months + uncovered treatment − confirmed CI/medical benefits − existing CI cover",
+      "Gross: essential spending × recovery months + uncovered treatment. Eligible: existing CI cover + confirmed non-policy benefits (deducted once).",
   });
 
   // --- Disability ---
+  // Gross need = continuing × disability months.
+  // Eligible = confirmed employer/insurance disability benefits over the same period
+  // (+ product disability cover when available). Benefits deducted once via eligible cover.
   const disReasons: string[] = [];
   let disIncomplete = false;
   if (!family.confirmed) {
@@ -316,15 +322,14 @@ export function computeInsuranceRecommendationV2(args: {
     disIncomplete = true;
     disReasons.push("Confirm continuing essential spending.");
   }
+  const disabilityBenefitMonthly = finiteNonNeg(family.disabilityBenefitMonthlyNpr);
+  const eligibleDisabilityCover =
+    !disIncomplete && family.disabilityMonths != null
+      ? Math.round(disabilityBenefitMonthly * family.disabilityMonths) + existingDisability
+      : existingDisability;
   const disabilityNeed =
     !disIncomplete && family.disabilityMonths != null && budget.continuingMonthlyNpr != null
-      ? Math.max(
-          0,
-          Math.round(
-            Math.max(0, budget.continuingMonthlyNpr - finiteNonNeg(family.disabilityBenefitMonthlyNpr)) *
-              family.disabilityMonths,
-          ),
-        )
+      ? Math.max(0, Math.round(budget.continuingMonthlyNpr * family.disabilityMonths))
       : null;
 
   const disabilityPillar = buildPillar({
@@ -334,9 +339,9 @@ export function computeInsuranceRecommendationV2(args: {
     incomplete: disIncomplete,
     incompleteReasons: disReasons,
     requiredNpr: disabilityNeed,
-    existingNpr: existingDisability,
+    existingNpr: eligibleDisabilityCover,
     formulaSummary:
-      "(Essential monthly − confirmed employer/insurance disability benefits) × disability months",
+      "Gross: essential monthly × disability months. Eligible: confirmed disability benefits × months (deducted once).",
   });
 
   const rawPillars = [lifePillar, healthPillar, ciPillar, disabilityPillar];

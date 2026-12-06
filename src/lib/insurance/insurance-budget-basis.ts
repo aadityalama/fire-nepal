@@ -14,10 +14,15 @@ import { normalizeEmergencyFinanceCategory } from "@/lib/emergency-fund/category
 import type { YearlyAllocationDecision } from "@/lib/emergency-fund/types";
 import type { InsuranceFamilyProfile } from "@/lib/insurance/insurance-family-profile";
 
-/** Categories that are capital transfers — never essential consumption for insurance. */
+/**
+ * Categories excluded from insurance continuing essentials:
+ * - Investment / Savings / Emergency: capital transfers (not consumption)
+ * - Insurance: premiums are counted only in affordability via policy records —
+ *   never again inside continuing spend (avoids double-counting premiums)
+ */
 function isNonConsumptionCategory(category: string): boolean {
   const id = normalizeEmergencyFinanceCategory(category);
-  return id === "Investment" || id === "Savings" || id === "Emergency";
+  return id === "Investment" || id === "Savings" || id === "Emergency" || id === "Insurance";
 }
 
 export type InsuranceBudgetLine = {
@@ -112,6 +117,7 @@ export function computeInsuranceBudgetBasis(
     continuingMonthlyNpr: Math.round(continuingMonthlyNpr),
     continuingConfirmed: Boolean(profile.confirmedContinuingExpenses),
     lines,
-    sourceLabel: "Budget Planner · normalized monthly (investments / savings / EF contributions excluded)",
+    sourceLabel:
+      "Budget Planner · normalized monthly (investments / savings / EF / insurance premiums excluded)",
   };
 }

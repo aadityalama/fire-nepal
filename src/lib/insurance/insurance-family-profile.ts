@@ -31,7 +31,11 @@ export type InsuranceFamilyProfile = {
   estimatedAnnualMedicalNeedNpr: number | null;
   /** Confirmed employer / public / other benefits during disability (NPR / month). */
   disabilityBenefitMonthlyNpr: number | null;
-  /** Confirmed CI / medical benefits already payable (NPR lump sum). */
+  /**
+   * Confirmed NON-policy CI / medical benefits already payable (NPR lump sum) —
+   * employer, public scheme, or other cover not already stored as an insurance policy.
+   * Policy CI cover is counted separately from policy records (never deduct twice).
+   */
   confirmedCriticalBenefitsNpr: number | null;
   /** User-selected monthly insurance budget (NPR) — affordability only. */
   insuranceBudgetMonthlyNpr: number | null;

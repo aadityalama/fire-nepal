@@ -147,11 +147,13 @@ function InsuranceFamilyProfileForm({
             label="Disability benefits (NPR / mo)"
             value={draft.disabilityBenefitMonthlyNpr}
             onChange={(v) => setDraft((d) => ({ ...d, disabilityBenefitMonthlyNpr: v }))}
+            hint="Employer / insurance benefits — counted once as eligible cover"
           />
           <NumberField
             label="Confirmed CI benefits (NPR)"
             value={draft.confirmedCriticalBenefitsNpr}
             onChange={(v) => setDraft((d) => ({ ...d, confirmedCriticalBenefitsNpr: v }))}
+            hint="Non-policy only (employer/public). Policy CI cover is separate."
             step={1000}
           />
           <NumberField
@@ -167,8 +169,8 @@ function InsuranceFamilyProfileForm({
             Continuing expenses if insured dies / cannot work
           </p>
           <p className="mt-1 text-xs font-semibold text-emerald-100/45">
-            Select Budget Planner lines that would continue. Investments / savings / EF contributions are already
-            excluded from the normalized set.
+            Select Budget Planner lines that would continue. Investments, savings, EF contributions, and insurance
+            premiums are already excluded (premiums counted only in affordability).
           </p>
           <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">
             {budgetLines.length === 0 ? (
