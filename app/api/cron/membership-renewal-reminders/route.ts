@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 import { runMembershipRenewalRemindersCron } from "@/lib/membership-renewal-reminders/cron-dispatch";
 import { upsertMembershipRenewalRemindersCronHealth } from "@/lib/scheduled-reminders/cron-health";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
@@ -7,6 +8,9 @@ export const maxDuration = 300;
 
 /** Optional standalone cron (same logic as chained run from `/api/cron/scheduled-reminders`). */
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const secret = process.env.CRON_SECRET?.trim();
   if (secret) {
     const auth = request.headers.get("authorization");

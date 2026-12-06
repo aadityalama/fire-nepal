@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 import { createMarketDataServiceClient } from "@/services/market/nepse-market-data-engine";
 import { ingestOfficialLiveMarket } from "@/services/market/nepse-official-sync";
 
@@ -13,6 +14,9 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const secret = process.env.CRON_SECRET?.trim();
   if (secret) {
     const auth = request.headers.get("authorization");

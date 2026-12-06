@@ -44,7 +44,10 @@ describe("passkeys feature flag & RP config", () => {
     assert.match(configSrc, /mfaRequiredForAuthAal2|stepUpNotServerEnforced/);
     assert.match(envExample, /NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED/);
     assert.match(envExample, /NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST/);
-    assert.match(envExample, /EXISTING FIRE Nepal Supabase project|existing FIRE Nepal/i);
+    assert.match(
+      envExample,
+      /dedicated STAGING Supabase project|EXISTING FIRE Nepal Supabase project|existing FIRE Nepal/i,
+    );
     assert.match(configToml, /firenepal\.com/);
     assert.match(configToml, /Do NOT add \*\.vercel\.app/);
   });

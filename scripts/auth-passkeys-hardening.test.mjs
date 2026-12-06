@@ -144,7 +144,10 @@ describe("FIRE Nepal hardening docs and feature posture", () => {
     assert.match(hardening, /disabled until approval|Auth Passkeys disabled/i);
     assert.match(staging, /iPhone Face ID/);
     assert.match(staging, /Do not change production/i);
-    assert.match(staging, /Do not create a second Supabase project/);
+    assert.match(
+      staging,
+      /Do not create a second Supabase project|separate staging Supabase project/i,
+    );
     assert.match(staging, /NEXT_PUBLIC_FIRE_PASSKEYS_ENABLED/);
     assert.match(staging, /NEXT_PUBLIC_FIRE_PASSKEY_ALLOWLIST/);
     assert.match(staging, /passkey-staging\.firenepal\.com/);

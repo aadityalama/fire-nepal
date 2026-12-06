@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedPasskeyStagingCronResponse } from "@/lib/cron/passkey-staging-cron-guard";
 import { refreshEconomyMetrics } from "@/lib/economy/service";
 import type { EconomyMetricKey } from "@/lib/economy/types";
 
@@ -20,6 +21,9 @@ export const maxDuration = 300;
  * Or: Actions → "Nepal economy refresh cron" → Run workflow (optional force).
  */
 export async function GET(request: Request) {
+  const stagingBlocked = blockedPasskeyStagingCronResponse();
+  if (stagingBlocked) return stagingBlocked;
+
   const secret = process.env.CRON_SECRET?.trim();
   if (secret) {
     const auth = request.headers.get("authorization");

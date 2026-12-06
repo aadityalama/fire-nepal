@@ -21,8 +21,8 @@ Staging `public` has **no tables/views** → apply repo migrations to staging DB
 | --- | --- |
 | API URL / keys | Preview `NEXT_PUBLIC_SUPABASE_*` + server `SUPABASE_SERVICE_ROLE_KEY` must be **staging project only** |
 | DB URL | Staging Database connection string only |
-| Emails | Preview: **unset** `RESEND_API_KEY` and `ADMIN_NOTIFICATION_EMAIL` (or use a staging sink inbox) |
-| Cron | Vercel Cron runs on **Production** only; Preview must **not** reuse Production `CRON_SECRET` if you manually hit cron routes |
+| Emails | App fail-closed on Passkey staging Preview (blocks Resend even if key inherited). Still **unset** Preview `RESEND_API_KEY` / `ADMIN_NOTIFICATION_EMAIL` when possible. Supabase Auth emails stay on staging SMTP. |
+| Cron | App returns **403** on Passkey staging for all `/api/cron/*` (incl. manual). Production cron unchanged. |
 | Payments | No production payment webhooks pointed at Preview; membership proofs stay on staging storage |
 | Data | Do **not** dump/restore production DB into staging |
 
