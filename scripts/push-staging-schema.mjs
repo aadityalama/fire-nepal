@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+/**
+ * Apply ALL repo migrations to the STAGING Supabase database only.
+ * Schema/objects only — does not copy production customer data (seed.sql is empty).
+ *
+ * Refuses to run unless:
+ *   FIRE_NEPAL_DB_TARGET=staging
+ *   CONFIRM_STAGING_SCHEMA_PUSH=I_UNDERSTAND_STAGING_ONLY
+ *   staging project ref ≠ production project ref
+ *
+ * Usage (after verify-staging-schema-ready.mjs passes):
+ *   FIRE_NEPAL_DB_TARGET=staging \\
+ *   CONFIRM_STAGING_SCHEMA_PUSH=I_UNDERSTAND_STAGING_ONLY \\
+ *   node scripts/push-staging-schema.mjs
+ */
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { createClient } from "@supabase/supabase-js";
+import { getRepoRoot, loadDotEnvLocal } from "./load-dotenv-local.mjs";
+import {
+  assertStagingTarget,
+  printAssertResult,
+} from "./staging/assert-staging-target.mjs";
+
+loadDotEnvLocal();
+
+process.env.SUPABASE_CLI_DISABLE_TELEMETRY = process.env.SUPABASE_CLI_DISABLE_TELEMETRY ?? "1";
+process.env.DO_NOT_TRACK = process.env.DO_NOT_TRACK ?? "1";
+
+const root = getRepoRoot();
+const migrationsDir = join(root, "supabase", "migrations");
+
+function trim(v) {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+const assert = assertStagingTarget(process.env, { requireConfirmPush: true });
+printAssertResult(assert);
+if (!assert.ok) {
+  console.error("\nRefusing schema push. Fix guards above. Production was not modified.");
+  process.exit(1);
+}
+
+const dbUrl = trim(process.env.STAGING_SUPABASE_DB_URL || process.env.SUPABASE_DB_URL);
+const url = trim(process.env.STAGING_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL);
+const service = trim(
+  process.env.STAGING_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY,
+);
+
+const migrations = readdirSync(migrationsDir)
+  .filter((f) => f.endsWith(".sql"))
+  .sort();
+console.log(`\n--- Applying ${migrations.length} migrations to STAGING only ---\n`);
+
+const push = spawnSync(
+  "npx",
+  ["--yes", "supabase@latest", "db", "push", "--db-url", dbUrl, "--yes"],
+  { stdio: "inherit", env: process.env, cwd: root },
+);
+if (push.status !== 0) {
+  console.error("\nstaging db push failed. Production was not targeted by this script's guards.");
+  process.exit(push.status ?? 1);
+}
+
+console.log("\n--- migration list (staging) ---\n");
+const list = spawnSync("npx", ["--yes", "supabase@latest", "migration", "list", "--db-url", dbUrl], {
+  stdio: "inherit",
+  env: process.env,
+  cwd: root,
+});
+if (list.status !== 0) {
+  console.error("\nmigration list failed after push.");
+  process.exit(list.status ?? 1);
+}
+
+console.log("\n--- post-push table probes (service role) ---\n");
+const admin = createClient(url, service, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+const required = ["user_profiles", "membership_requests", "profiles"];
+let failed = false;
+for (const table of required) {
+  const { error } = await admin.from(table).select("*").limit(1);
+  if (
+    error &&
+    ((error.message || "").toLowerCase().includes("does not exist") ||
+      error.code === "42P01" ||
+      error.code === "PGRST205")
+  ) {
+    console.error(`MISSING ${table}: ${error.message}`);
+    failed = true;
+  } else if (error) {
+    // RLS/empty is fine
+    console.log(`OK      ${table} (reachable; ${error.code || "ok/rls"})`);
+  } else {
+    console.log(`OK      ${table}`);
+  }
+}
+
+if (failed) {
+  console.error("\nStaging schema push completed but required tables are missing.");
+  process.exit(1);
+}
+
+console.log("\nDONE  Staging schema applied. No production data was copied.");
+console.log("NEXT  Create a dedicated staging test user in the staging Auth project and continue Face ID tests.");
+process.exit(0);

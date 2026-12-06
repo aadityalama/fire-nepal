@@ -1,10 +1,11 @@
 # Passkeys controlled testing runbook — existing FIRE Nepal Supabase project
 
 **Do not change production Auth, DNS, Vercel Production env, or merge without owner approval.**  
-**Do not create a second Supabase project** (Free Plan project limit). Use the existing FIRE Nepal Auth project only.
+If a **separate staging Supabase project** is available, prefer it for Passkeys/TOTP/schema (keeps production Auth Passkeys off). Apply schema via [`passkeys-staging-schema.md`](./passkeys-staging-schema.md) — never copy production data.
 
 Read the isolation audit first: [`passkeys-existing-project-isolation.md`](./passkeys-existing-project-isolation.md).  
-**Owner click-path checklist:** [`passkeys-controlled-enablement-checklist.md`](./passkeys-controlled-enablement-checklist.md).
+**Owner click-path checklist:** [`passkeys-controlled-enablement-checklist.md`](./passkeys-controlled-enablement-checklist.md).  
+**Staging schema (empty public → migrations):** [`passkeys-staging-schema.md`](./passkeys-staging-schema.md).
 
 ## Goal
 
