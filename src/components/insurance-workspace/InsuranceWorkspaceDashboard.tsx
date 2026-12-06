@@ -1,20 +1,9 @@
 "use client";
 
-import {
-  ArrowLeft,
-  Bell,
-  Bot,
-  CalendarDays,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  Wallet,
-} from "lucide-react";
+import { ArrowLeft, Bell, CalendarDays, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { appToast } from "@/lib/toast";
-import { SavingsRingProgress } from "@/components/savings-tracker/SavingsRingProgress";
 import { InsurancePolicyCard } from "@/components/insurance-workspace/InsurancePolicyCard";
 import { InsurancePolicyDetailsSheet } from "@/components/insurance-workspace/InsurancePolicyDetailsSheet";
 import { InsurancePolicySheet } from "@/components/insurance-workspace/InsurancePolicySheet";
@@ -27,7 +16,9 @@ import {
   publishInsuranceRuntimeProbe,
   updateInsurancePolicy,
 } from "@/lib/insurance/insurance-api";
-import { computeInsuranceRecommendation } from "@/lib/insurance/insurance-engine";
+import { InsuranceFamilyProfileSheet } from "@/components/insurance-workspace/InsuranceFamilyProfileSheet";
+import { InsuranceRecommendationPanelV2 } from "@/components/insurance-workspace/InsuranceRecommendationPanelV2";
+import { computeInsuranceRecommendationV2 } from "@/lib/insurance/insurance-engine-v2";
 import {
   collectPremiumReminderNotifications,
   dismissPremiumReminder,
@@ -49,31 +40,18 @@ import {
   resolveExpiryFromTerm,
   syncLegacyDocumentFields,
 } from "@/lib/insurance/insurance-normalize";
-import { useInsuranceEngineInputs } from "@/lib/insurance/use-insurance-engine-inputs";
+import { useInsuranceEngineV2Inputs } from "@/lib/insurance/use-insurance-engine-v2-inputs";
 import {
   derivePolicyStatus,
   formatDisplayDate,
-  formatNprCompact,
-  formatRs,
   applyTrackerSnapshot,
   sortPoliciesByPremiumDue,
-  summarizePoliciesPremiumPaying,
   upcomingRenewals,
 } from "@/lib/insurance/insurance-utils";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { BackToReturnChecklistBannerSlot } from "@/components/return-to-nepal/BackToReturnChecklistBannerSlot";
 
 const glassCard = "rounded-[1.5rem] border border-white/10 bg-white/[0.055] backdrop-blur-xl sm:rounded-[1.65rem]";
-
-function MetricTile({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className={`${glassCard} min-h-[96px] p-3.5 sm:p-4`}>
-      <p className="text-[10px] font-black uppercase tracking-[0.16em] text-emerald-100/45">{label}</p>
-      <p className="mt-2 truncate text-base font-black tracking-[-0.04em] text-white sm:text-lg">{value}</p>
-      {hint ? <p className="mt-1 text-[10px] font-bold text-emerald-100/40">{hint}</p> : null}
-    </div>
-  );
-}
 
 function withDerivedStatus(policies: InsurancePolicy[]): InsurancePolicy[] {
   if (!Array.isArray(policies)) return [];
@@ -139,13 +117,14 @@ function createLocalPolicy(
 
 export function InsuranceWorkspaceDashboard() {
   const { user } = useProductAuth();
-  const { inputs, recalculate } = useInsuranceEngineInputs();
+  const { income, budget, family, recalculate, saveFamily } = useInsuranceEngineV2Inputs();
   const [state, setState] = useState<InsuranceWorkspaceState>(() => ({ version: 1, policies: [] }));
   const [hydrated, setHydrated] = useState(false);
   const [cloudReady, setCloudReady] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState<InsurancePolicy | null>(null);
   const [detailsPolicy, setDetailsPolicy] = useState<InsurancePolicy | null>(null);
+  const [familySheetOpen, setFamilySheetOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [todayKey, setTodayKey] = useState(() => new Date().toDateString());
 
@@ -331,32 +310,16 @@ export function InsuranceWorkspaceDashboard() {
   );
   const recommendation = useMemo(() => {
     try {
-      return computeInsuranceRecommendation(policies, inputs);
+      return computeInsuranceRecommendationV2({ policies, income, budget, family });
     } catch {
-      return {
-        recommendedHealthCoverageNpr: 0,
-        recommendedLifeCoverageNpr: 0,
-        recommendedCriticalIllnessNpr: 0,
-        incomeProtectionNeedNpr: 0,
-        recommendedMonthlyPremiumNpr: 0,
-        protectionScorePct: 0,
-        protectionBadge: "Needs attention" as const,
-        riskLevel: "moderate" as const,
-        coverageGapNpr: 0,
-        healthGapNpr: 0,
-        lifeGapNpr: 0,
-        criticalGapNpr: 0,
-        currentHealthCoverageNpr: 0,
-        currentLifeCoverageNpr: 0,
-        currentCriticalCoverageNpr: 0,
-        currentMonthlyPremiumNpr: 0,
-        aiSummary: "Protection score temporarily unavailable. Your policies are still listed below.",
-        suggestionTitle: "Policies ready",
-        suggestionBody: "Open a policy card to manage premiums, documents, and renewals.",
-        suggestionIncreaseLifeNpr: 0,
-      };
+      return computeInsuranceRecommendationV2({
+        policies: [],
+        income,
+        budget,
+        family,
+      });
     }
-  }, [policies, inputs]);
+  }, [policies, income, budget, family]);
   const renewals = useMemo(() => {
     try {
       return upcomingRenewals(policies, 90);
@@ -380,10 +343,10 @@ export function InsuranceWorkspaceDashboard() {
       uploadedCount: 0,
       protectionScorePct: recommendation.protectionScorePct,
       engineInputs: {
-        monthlyIncomeNpr: inputs.monthlyIncomeNpr,
-        adults: inputs.adults,
-        children: inputs.children,
-        totalSavingsNpr: inputs.totalSavingsNpr,
+        monthlyIncomeNpr: income.stableAverageMonthlyNpr ?? 0,
+        adults: family.dependentAdults,
+        children: family.dependentChildren,
+        totalSavingsNpr: 0,
       },
       table: "finance_insurance_policies",
       supabaseUrl: null,
@@ -393,10 +356,9 @@ export function InsuranceWorkspaceDashboard() {
     cloudReady,
     policies,
     recommendation.protectionScorePct,
-    inputs.monthlyIncomeNpr,
-    inputs.adults,
-    inputs.children,
-    inputs.totalSavingsNpr,
+    income.stableAverageMonthlyNpr,
+    family.dependentAdults,
+    family.dependentChildren,
     user?.id,
   ]);
 
@@ -497,7 +459,7 @@ export function InsuranceWorkspaceDashboard() {
         setSaving(false);
       }
     },
-    [cloudReady, persistLocalState, recalculate, reloadPoliciesFromCloud, state.policies, user?.id],
+    [cloudReady, persistLocalState, recalculate, reloadPoliciesFromCloud, state.policies, user],
   );
 
   const handleDeletePolicy = useCallback(
@@ -533,23 +495,13 @@ export function InsuranceWorkspaceDashboard() {
         });
       }
     },
-    [cloudReady, persistLocalState, recalculate, reloadPoliciesFromCloud, state.policies, user?.id],
+    [cloudReady, persistLocalState, recalculate, reloadPoliciesFromCloud, state.policies, user],
   );
 
-  useEffect(() => {
-    if (!detailsPolicy) return;
-    const fresh = policies.find((policy) => policy.id === detailsPolicy.id);
-    if (fresh && fresh.updatedAt !== detailsPolicy.updatedAt) {
-      setDetailsPolicy(fresh);
-    }
+  const detailsPolicyFresh = useMemo(() => {
+    if (!detailsPolicy) return null;
+    return policies.find((policy) => policy.id === detailsPolicy.id) ?? detailsPolicy;
   }, [policies, detailsPolicy]);
-
-  const riskStyles =
-    recommendation.riskLevel === "low"
-      ? "border-emerald-300/35 bg-emerald-400/15 text-lime-100"
-      : recommendation.riskLevel === "moderate"
-        ? "border-amber-300/40 bg-amber-400/15 text-amber-100"
-        : "border-rose-300/40 bg-rose-400/15 text-rose-100";
 
   return (
     <main className="min-h-[100dvh] overflow-x-clip bg-[#020806] px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] pt-[calc(0.85rem+env(safe-area-inset-top,0px))] text-white sm:px-6 lg:px-8">
@@ -572,7 +524,7 @@ export function InsuranceWorkspaceDashboard() {
               Insurance
             </h1>
             <p className="mt-1 text-sm font-semibold text-emerald-100/58">
-              Policy management with premium tracking for your Nepal return.
+              Simplified protection estimates from Cashflow, Budget Planner, and Family Profile.
             </p>
             <p className="mt-2 text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-100/40" data-insurance-source={cloudReady ? "supabase" : "local"}>
               {cloudReady
@@ -592,89 +544,11 @@ export function InsuranceWorkspaceDashboard() {
           </button>
         </header>
 
-        <section className="relative overflow-hidden rounded-[1.75rem] border border-emerald-200/15 bg-gradient-to-br from-emerald-500/24 via-emerald-950/88 to-[#03110d] p-5 shadow-[0_28px_90px_-48px_rgba(16,185,129,0.65)] sm:p-6">
-          <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-lime-300/20 blur-3xl" aria-hidden />
-          <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-100/55">
-                  Insurance Protection Score
-                </p>
-                <span className={`rounded-full border px-2.5 py-1 text-[10px] font-black uppercase tracking-wide ${riskStyles}`}>
-                  {recommendation.protectionBadge}
-                </span>
-              </div>
-              <p className="mt-3 text-[2.4rem] font-black leading-none tracking-[-0.07em] text-white sm:text-[3rem]">
-                {recommendation.protectionScorePct}%
-              </p>
-              <p className="mt-3 max-w-md text-sm font-semibold leading-relaxed text-emerald-50/85">
-                {recommendation.aiSummary}
-              </p>
-              <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-emerald-300/25 bg-emerald-400/10 px-3 py-1.5 text-xs font-black text-lime-100">
-                <ShieldCheck size={14} />
-                Risk · {recommendation.riskLevel}
-              </div>
-            </div>
-            <div className="mx-auto sm:mx-0">
-              <SavingsRingProgress
-                pct={recommendation.protectionScorePct}
-                label="Protection"
-                sublabel={recommendation.protectionBadge}
-                size={148}
-                stroke={10}
-                valueClassName="text-white"
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-4 lg:gap-3">
-          <MetricTile
-            label="Health cover"
-            value={formatNprCompact(recommendation.recommendedHealthCoverageNpr)}
-            hint={`Have ${formatNprCompact(recommendation.currentHealthCoverageNpr)}`}
-          />
-          <MetricTile
-            label="Life cover"
-            value={formatNprCompact(recommendation.recommendedLifeCoverageNpr)}
-            hint={`Have ${formatNprCompact(recommendation.currentLifeCoverageNpr)}`}
-          />
-          <MetricTile
-            label="Recommended monthly premium"
-            value={formatRs(recommendation.recommendedMonthlyPremiumNpr)}
-            hint={`Paying ${summarizePoliciesPremiumPaying(policies)}`}
-          />
-          <MetricTile
-            label="Coverage gap"
-            value={formatNprCompact(recommendation.coverageGapNpr)}
-            hint={`Critical ${formatNprCompact(recommendation.recommendedCriticalIllnessNpr)}`}
-          />
-        </section>
-
-        <section className={`${glassCard} p-4 sm:p-5`}>
-          <div className="mb-3 flex items-center gap-2">
-            <span className="grid h-10 w-10 place-items-center rounded-2xl bg-emerald-400/15 text-emerald-200">
-              <Bot size={18} />
-            </span>
-            <div className="min-w-0">
-              <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-100/50">
-                {recommendation.suggestionTitle}
-              </p>
-              <p className="text-sm font-semibold text-emerald-100/55">FIRE AI auto suggestion</p>
-            </div>
-            <Sparkles className="ml-auto h-4 w-4 shrink-0 text-lime-300" />
-          </div>
-          <p className="rounded-2xl border border-white/10 bg-black/15 px-4 py-3.5 text-sm font-semibold leading-relaxed text-emerald-50/85">
-            {recommendation.suggestionBody}
-          </p>
-          <button
-            type="button"
-            onClick={() => recalculate()}
-            className="mt-4 min-h-[48px] w-full rounded-2xl border border-emerald-300/30 bg-emerald-400/12 text-sm font-black text-lime-100 transition active:scale-[0.99]"
-          >
-            Calculate Again
-          </button>
-        </section>
+        <InsuranceRecommendationPanelV2
+          recommendation={recommendation}
+          onEditFamily={() => setFamilySheetOpen(true)}
+          onRecalculate={() => recalculate()}
+        />
 
         <section>
           <div className="mb-3 flex items-center justify-between gap-3">
@@ -767,35 +641,22 @@ export function InsuranceWorkspaceDashboard() {
           )}
         </section>
 
-        <section className="grid gap-3 sm:grid-cols-2">
-          <div className={`${glassCard} p-4`}>
-            <div className="flex items-center gap-2 text-emerald-100/50">
-              <Wallet size={15} />
-              <p className="text-[11px] font-black uppercase tracking-[0.16em]">Income protection</p>
-            </div>
-            <p className="mt-2 text-xl font-black tracking-[-0.04em] text-white">
-              {formatNprCompact(recommendation.incomeProtectionNeedNpr)}
-            </p>
-            <p className="mt-1 text-xs font-semibold text-emerald-100/45">24-month income buffer need</p>
-          </div>
-          <div className={`${glassCard} p-4`}>
-            <div className="flex items-center gap-2 text-emerald-100/50">
-              <ShieldCheck size={15} />
-              <p className="text-[11px] font-black uppercase tracking-[0.16em]">Critical illness</p>
-            </div>
-            <p className="mt-2 text-xl font-black tracking-[-0.04em] text-white">
-              {formatNprCompact(recommendation.recommendedCriticalIllnessNpr)}
-            </p>
-            <p className="mt-1 text-xs font-semibold text-emerald-100/45">
-              Have {formatNprCompact(recommendation.currentCriticalCoverageNpr)}
-            </p>
-          </div>
-        </section>
       </div>
 
+      <InsuranceFamilyProfileSheet
+        open={familySheetOpen}
+        profile={family}
+        budgetLines={budget.lines}
+        onClose={() => setFamilySheetOpen(false)}
+        onSave={(next) => {
+          saveFamily(next);
+          appToast.success("Family profile saved.", { id: "insurance-family-save" });
+        }}
+      />
+
       <InsurancePolicyDetailsSheet
-        open={Boolean(detailsPolicy)}
-        policy={detailsPolicy ? withDerivedStatus([detailsPolicy])[0] : null}
+        open={Boolean(detailsPolicyFresh)}
+        policy={detailsPolicyFresh ? withDerivedStatus([detailsPolicyFresh])[0] : null}
         onClose={() => setDetailsPolicy(null)}
         onEdit={(item) => {
           setDetailsPolicy(null);
