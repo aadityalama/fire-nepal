@@ -6,7 +6,7 @@ import {
   type IncomeSourceKey,
 } from "@/components/cashflow/types";
 import type { CashflowIncomeTypeId } from "@/lib/cashflow/income-types";
-import { normalizeIncomeFrequency, normalizeIncomeType } from "@/lib/cashflow/income-types";
+import { normalizeIncomeFrequency, resolveIncomeType } from "@/lib/cashflow/income-types";
 import { INCOME_SOURCE_META } from "@/components/cashflow/cashflow-constants";
 
 export const CASHFLOW_STORAGE_KEY = "fire-nepal-cashflow-v1";
@@ -80,7 +80,10 @@ function sanitizeIncomeEntry(raw: unknown): IncomeEntry | null {
   if (typeof o.id !== "string" || !o.id.trim()) return null;
   if (typeof o.name !== "string" || !o.name.trim()) return null;
   if (typeof o.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(o.date)) return null;
-  const incomeType = normalizeIncomeType(String(o.incomeType ?? "other"));
+  const incomeType = resolveIncomeType({
+    incomeType: typeof o.incomeType === "string" ? o.incomeType : undefined,
+    incomeSource: typeof o.incomeSource === "string" ? o.incomeSource : undefined,
+  });
   const frequency = normalizeIncomeFrequency(o);
   const incomeClassRaw = o.incomeClass;
   const incomeClass =

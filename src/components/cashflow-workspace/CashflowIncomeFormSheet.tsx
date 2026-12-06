@@ -7,7 +7,10 @@ import type { IncomeEntry } from "@/components/cashflow/types";
 import {
   CASHFLOW_INCOME_TYPES,
   INCOME_FREQUENCY_OPTIONS,
+  getIncomeTypeMeta,
   normalizeIncomeFrequency,
+  normalizeIncomeType,
+  suggestIncomeTypeFromName,
   type CashflowIncomeTypeId,
   type IncomeFrequency,
 } from "@/lib/cashflow/income-types";
@@ -51,7 +54,7 @@ export function incomeFormFromEntry(entry: IncomeEntry): IncomeFormState {
   return {
     name: entry.name,
     amount: String(entry.amount),
-    incomeType: entry.incomeType,
+    incomeType: normalizeIncomeType(entry.incomeType),
     frequency: normalizeIncomeFrequency(entry),
     incomeClass: entry.incomeClass ?? "auto",
     date: entry.date,
@@ -63,11 +66,12 @@ export function parseIncomeForm(form: IncomeFormState): Omit<IncomeEntry, "id" |
   const amount = Number(form.amount.replace(/,/g, "").trim());
   if (!form.name.trim() || !Number.isFinite(amount) || amount <= 0) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) return null;
-  const needsClass = incomeTypeNeedsClassOverride(form.incomeType);
+  const incomeType = normalizeIncomeType(form.incomeType);
+  const needsClass = incomeTypeNeedsClassOverride(incomeType);
   return {
     name: form.name.trim(),
     amount: Math.round(amount),
-    incomeType: form.incomeType,
+    incomeType,
     frequency: form.frequency,
     ...(needsClass && form.incomeClass !== "auto" ? { incomeClass: form.incomeClass } : {}),
     date: form.date,
@@ -94,6 +98,9 @@ export function CashflowIncomeFormSheet({
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+
+  const suggestedType = suggestIncomeTypeFromName(form.name, form.incomeType);
+  const suggestedMeta = suggestedType ? getIncomeTypeMeta(suggestedType) : null;
 
   if (!mounted) return null;
 
@@ -145,11 +152,12 @@ export function CashflowIncomeFormSheet({
                 </Field>
 
                 <Field label="Income Type">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2" role="group" aria-label="Income type">
                     {CASHFLOW_INCOME_TYPES.map((type) => (
                       <button
                         key={type.id}
                         type="button"
+                        aria-pressed={form.incomeType === type.id}
                         onClick={() => setForm((current) => ({ ...current, incomeType: type.id }))}
                         className={`min-h-[48px] rounded-2xl border px-3 text-left text-sm font-black ${
                           form.incomeType === type.id
@@ -162,6 +170,22 @@ export function CashflowIncomeFormSheet({
                       </button>
                     ))}
                   </div>
+                  {suggestedType && suggestedMeta ? (
+                    <div className="mt-2 rounded-2xl border border-amber-300/25 bg-amber-300/10 px-3 py-2.5">
+                      <p className="text-xs font-semibold leading-relaxed text-amber-50/90">
+                        Name looks like {suggestedMeta.label}, but category is{" "}
+                        {getIncomeTypeMeta(form.incomeType).label}. Confirm to correct — nothing changes until you
+                        Save.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setForm((current) => ({ ...current, incomeType: suggestedType }))}
+                        className="mt-2 min-h-[40px] rounded-xl border border-amber-200/40 bg-amber-200/15 px-3 text-xs font-black text-amber-50"
+                      >
+                        Set category to {suggestedMeta.label}
+                      </button>
+                    </div>
+                  ) : null}
                 </Field>
 
                 <Field label="Frequency">

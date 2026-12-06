@@ -46,6 +46,7 @@ import {
   CASHFLOW_INCOME_TYPES,
   getFrequencyLabel,
   getIncomeTypeMeta,
+  normalizeIncomeType,
   type CashflowIncomeTypeId,
 } from "@/lib/cashflow/income-types";
 import { formatMoney } from "@/lib/expense-utils";
@@ -256,9 +257,12 @@ export function CashflowWorkspaceDashboard({
   const filteredRecent = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allEntries.filter((entry) => {
-      if (typeFilter !== "all" && entry.incomeType !== typeFilter) return false;
+      if (typeFilter !== "all" && normalizeIncomeType(entry.incomeType) !== typeFilter) return false;
       if (!q) return true;
-      return entry.name.toLowerCase().includes(q) || getIncomeTypeMeta(entry.incomeType).label.toLowerCase().includes(q);
+      return (
+        entry.name.toLowerCase().includes(q) ||
+        getIncomeTypeMeta(normalizeIncomeType(entry.incomeType)).label.toLowerCase().includes(q)
+      );
     });
   }, [allEntries, search, typeFilter]);
 
@@ -266,9 +270,10 @@ export function CashflowWorkspaceDashboard({
     const map = new Map<CashflowIncomeTypeId, IncomeEntry[]>();
     for (const type of CASHFLOW_INCOME_TYPES) map.set(type.id, []);
     for (const entry of monthEntries) {
-      const list = map.get(entry.incomeType) ?? [];
+      const typeId = normalizeIncomeType(entry.incomeType);
+      const list = map.get(typeId) ?? [];
       list.push(entry);
-      map.set(entry.incomeType, list);
+      map.set(typeId, list);
     }
     return CASHFLOW_INCOME_TYPES.filter((type) => (map.get(type.id)?.length ?? 0) > 0).map((type) => ({
       type,

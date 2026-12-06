@@ -18,8 +18,12 @@ export function formatShortDate(iso: string) {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
-export function getIncomeEntriesForMonth(state: CashflowDashboardState, monthKey = currentMonthKey()): IncomeEntry[] {
-  return (state.incomeEntries ?? []).filter((entry) => entryAppliesToMonth(entry, monthKey));
+export function getIncomeEntriesForMonth(
+  state: CashflowDashboardState,
+  monthKey = currentMonthKey(),
+  asOf: Date = new Date(),
+): IncomeEntry[] {
+  return (state.incomeEntries ?? []).filter((entry) => entryAppliesToMonth(entry, monthKey, asOf));
 }
 
 export function sortIncomeEntriesByDateDesc(entries: IncomeEntry[]): IncomeEntry[] {

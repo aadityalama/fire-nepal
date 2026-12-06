@@ -1,14 +1,14 @@
 import type { CashflowDashboardState } from "@/components/cashflow/types";
 import {
   currentMonthKey,
+  sumActualIncomeForMonth,
   sumEligibleLivingExpensesForMonth,
   sumExpensesForMonth,
-  sumVisibleIncomeSourcesForMonth,
 } from "@/components/cashflow/cashflow-metrics";
 import { isEligibleLivingExpenseCategory } from "@/lib/finance/categories";
 import { loadPersonalExpenseState } from "@/lib/personal-expense-storage";
 import { loadSavingsWorkspaceState } from "@/lib/savings/savings-storage";
-import { computeDashboardSummary } from "@/lib/savings/savings-utils";
+import { computeDashboardSummary, sumConfirmedSavingsForMonth } from "@/lib/savings/savings-utils";
 
 export function previousMonthKey(now = new Date()): string {
   const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -26,6 +26,8 @@ export type CashflowLiveMetrics = {
   /** Living spend only — excludes Investment / Savings / Emergency contribution categories. */
   monthlyLivingExpense: number;
   totalSavings: number;
+  /** Confirmed savings transactions in the reporting month (preferred for savings rate). */
+  confirmedMonthSavings: number;
   remainingCash: number;
   netCashflow: number;
   savingsRatePct: number | null;
@@ -38,6 +40,12 @@ export function readTotalSavingsFromModule(): number {
   if (typeof window === "undefined") return 0;
   const savingsState = loadSavingsWorkspaceState();
   return computeDashboardSummary(savingsState.goals, savingsState.transactions).totalSavingsNpr;
+}
+
+export function readConfirmedSavingsForMonth(monthKey = currentMonthKey()): number {
+  if (typeof window === "undefined") return 0;
+  const savingsState = loadSavingsWorkspaceState();
+  return sumConfirmedSavingsForMonth(savingsState.transactions, monthKey);
 }
 
 export function readMonthlyExpenseFromModule(monthKey = currentMonthKey()): number {
@@ -60,19 +68,20 @@ export function readMonthlyLivingExpenseFromModule(monthKey = currentMonthKey())
 export function computeCashflowLiveMetrics(state: CashflowDashboardState, now = new Date()): CashflowLiveMetrics {
   const monthKey = currentMonthKey(now);
   const prevKey = previousMonthKey(now);
-  // Total Income must equal the sum of Income Sources cards for this month
-  // (same filter + period amounts — do not amortize yearly as amount/12).
-  const monthlyIncome = sumVisibleIncomeSourcesForMonth(state, monthKey);
+  // Same actual-income engine as Income Sources, trend chart, and Finance History.
+  const monthlyIncome = sumActualIncomeForMonth(state, monthKey, now);
   const monthlyExpense = readMonthlyExpenseFromModule(monthKey);
   const monthlyLivingExpense = readMonthlyLivingExpenseFromModule(monthKey);
   const totalSavings = readTotalSavingsFromModule();
+  const confirmedMonthSavings = readConfirmedSavingsForMonth(monthKey);
   const remainingCash = monthlyIncome - monthlyExpense;
   const netCashflow = remainingCash;
-  const savingsRatePct = monthlyIncome > 0 ? (totalSavings / monthlyIncome) * 100 : null;
+  const savingsNumerator = confirmedMonthSavings > 0 ? confirmedMonthSavings : totalSavings;
+  const savingsRatePct = monthlyIncome > 0 ? (savingsNumerator / monthlyIncome) * 100 : null;
   const days = daysInCurrentMonth(now);
   const burnRateDaily = days > 0 ? monthlyExpense / days : 0;
 
-  const prevIncome = sumVisibleIncomeSourcesForMonth(state, prevKey);
+  const prevIncome = sumActualIncomeForMonth(state, prevKey, now);
   const prevExpense = readMonthlyExpenseFromModule(prevKey);
   const previousMonthNetCashflow = prevIncome - prevExpense;
   const netCashflowChangePct =
@@ -86,6 +95,7 @@ export function computeCashflowLiveMetrics(state: CashflowDashboardState, now = 
     monthlyExpense,
     monthlyLivingExpense,
     totalSavings,
+    confirmedMonthSavings,
     remainingCash,
     netCashflow,
     savingsRatePct,
@@ -101,7 +111,7 @@ export function buildIncomeHistoryChartData(state: CashflowDashboardState, month
     const date = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const monthKey = currentMonthKey(date);
     const monthLabel = date.toLocaleDateString("en-GB", { month: "short" });
-    points.push({ month: monthLabel, income: sumVisibleIncomeSourcesForMonth(state, monthKey) });
+    points.push({ month: monthLabel, income: sumActualIncomeForMonth(state, monthKey, now) });
   }
   return points;
 }

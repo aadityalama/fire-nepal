@@ -71,18 +71,29 @@ test("5Y resolves to exactly 60 months", () => {
   assert.equal(range.endMonth, "2026-08");
 });
 
-test("monthly filter shows months in selected year only (up to now)", () => {
-  const range = resolveHistoricalRange("monthly", { now: NOW, selectedYear: 2026 });
+test("monthly filter is a single selected calendar month + year", () => {
+  const range = resolveHistoricalRange("monthly", { now: NOW, selectedYear: 2026, selectedMonth: 7 });
+  assert.equal(range.startMonth, "2026-07");
+  assert.equal(range.endMonth, "2026-07");
+  assert.deepEqual(range.monthKeys, ["2026-07"]);
+  assert.match(range.label, /July 2026/i);
+});
+
+test("yearly filter is the selected calendar year only (not a multi-year span)", () => {
+  const range = resolveHistoricalRange("yearly", { now: NOW, selectedYear: 2026 });
   assert.equal(range.startMonth, "2026-01");
   assert.equal(range.endMonth, "2026-08");
   assert.equal(range.monthKeys.length, 8);
+  assert.match(range.label, /January 2026/i);
 });
 
-test("yearly filter spans multiple years as monthly buckets", () => {
-  const range = resolveHistoricalRange("yearly", { now: NOW });
-  assert.equal(range.startMonth, "2017-01");
-  assert.ok(range.monthKeys.length >= 12);
-  assert.equal(range.endMonth, "2026-08");
+test("3Y and 4Y resolve to 36 and 48 months", () => {
+  const y3 = resolveHistoricalRange("3y", { now: NOW });
+  const y4 = resolveHistoricalRange("4y", { now: NOW });
+  assert.equal(y3.monthKeys.length, 36);
+  assert.equal(y4.monthKeys.length, 48);
+  assert.equal(y3.endMonth, "2026-08");
+  assert.equal(y4.endMonth, "2026-08");
 });
 
 test("current and previous month/year shortcuts", () => {
@@ -110,7 +121,7 @@ test("listMonthKeysInclusive is inclusive and ordered", () => {
   assert.deepEqual(listMonthKeysInclusive("2026-01", "2026-03"), ["2026-01", "2026-02", "2026-03"]);
 });
 
-test("monthly recurring income does not apply before entry start month (no fake history)", () => {
+test("monthly income counts only its received month (no recurring-template projection)", () => {
   const state = makeCashflow([
     {
       id: "i1",
@@ -125,7 +136,8 @@ test("monthly recurring income does not apply before entry start month (no fake 
   assert.equal(incomeEntryStartMonth(state.incomeEntries[0]), "2026-06");
   assert.equal(historicalIncomeForMonth(state, "2026-05", NOW), 0);
   assert.equal(historicalIncomeForMonth(state, "2026-06", NOW), 100000);
-  assert.equal(historicalIncomeForMonth(state, "2026-07", NOW), 100000);
+  // Must NOT invent July income from a June monthly template
+  assert.equal(historicalIncomeForMonth(state, "2026-07", NOW), 0);
 });
 
 test("once income only counts its own month", () => {
@@ -204,16 +216,25 @@ test("summary averages only months with recorded data", () => {
   assert.ok(Math.abs((summary.savingsRate ?? 0) - 60) < 0.001);
 });
 
-test("yearly aggregation rolls months into years", () => {
+test("yearly aggregation rolls months into years without projecting monthly templates", () => {
   const state = makeCashflow([
     {
       id: "i1",
-      name: "Salary",
+      name: "Nov Salary",
       amount: 10000,
       incomeType: "salary",
       frequency: "monthly",
       date: "2025-11-01",
       createdAt: "2025-11-01T00:00:00.000Z",
+    },
+    {
+      id: "i2",
+      name: "Jan Salary",
+      amount: 10000,
+      incomeType: "salary",
+      frequency: "monthly",
+      date: "2026-01-01",
+      createdAt: "2026-01-01T00:00:00.000Z",
     },
   ]);
   const rows = [
@@ -225,9 +246,9 @@ test("yearly aggregation rolls months into years", () => {
   assert.equal(years.length, 2);
   const y2025 = years.find((y) => y.key === "2025");
   const y2026 = years.find((y) => y.key === "2026");
-  assert.equal(y2025.income, 20000); // Nov+Dec
+  assert.equal(y2025.income, 10000); // Nov only
   assert.equal(y2025.expense, 3000);
-  assert.equal(y2026.income, 20000); // Jan+Feb
+  assert.equal(y2026.income, 10000); // Jan only
   assert.equal(y2026.expense, 4000);
 });
 
