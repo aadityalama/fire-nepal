@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import type { EmailOtpType } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { Database } from "@/types/supabase-database";
@@ -15,6 +16,15 @@ import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+const EMAIL_OTP_TYPES = new Set<string>([
+  "signup",
+  "invite",
+  "magiclink",
+  "recovery",
+  "email_change",
+  "email",
+]);
+
 export async function GET(request: Request) {
   const url = new URL(request.url);
   if (!isSupabaseConfigured()) {
@@ -22,9 +32,11 @@ export async function GET(request: Request) {
   }
 
   const code = url.searchParams.get("code");
+  const tokenHash = url.searchParams.get("token_hash");
+  const typeRaw = url.searchParams.get("type");
   const next = url.searchParams.get("next") ?? "/hub";
 
-  if (!code) {
+  if (!code && !(tokenHash && typeRaw)) {
     return NextResponse.redirect(new URL("/login?error=missing_code", url.origin));
   }
 
@@ -62,22 +74,44 @@ export async function GET(request: Request) {
     },
   });
 
-  const { error } = await supabase.auth.exchangeCodeForSession(code);
-  if (error) {
-    return NextResponse.redirect(new URL("/login?error=auth_exchange", url.origin));
+  if (code) {
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) {
+      return NextResponse.redirect(new URL("/login?error=auth_exchange", url.origin));
+    }
+  } else if (tokenHash && typeRaw && EMAIL_OTP_TYPES.has(typeRaw)) {
+    const { error } = await supabase.auth.verifyOtp({
+      token_hash: tokenHash,
+      type: typeRaw as EmailOtpType,
+    });
+    if (error) {
+      return NextResponse.redirect(new URL("/login?error=auth_otp", url.origin));
+    }
+  } else {
+    return NextResponse.redirect(new URL("/login?error=missing_code", url.origin));
   }
 
   // After email confirmation, immediately release pending outbox rows (welcome + any deferred admin).
   // processExistingOnly: never create historical emails for ordinary login / existing IDs.
-  // Uses THIS request's origin so Preview verification releases Preview-deployed outbox code.
+  // Ignores next_retry_at — verification must not wait for the 6h cron window.
   try {
     const {
-      data: { user },
+      data: { user: sessionUser },
     } = await supabase.auth.getUser();
-    if (user?.id && user.email && user.email_confirmed_at) {
-      const service = createSupabaseServiceRoleClient();
-      if (service) {
-        const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+    const service = createSupabaseServiceRoleClient();
+    const userId = sessionUser?.id;
+    if (userId && service) {
+      // Authoritative confirmation timestamp from Auth Admin API.
+      let authUser = sessionUser;
+      try {
+        const { data } = await service.auth.admin.getUserById(userId);
+        if (data?.user) authUser = data.user;
+      } catch {
+        /* keep session user */
+      }
+
+      if (authUser?.email && authUser.email_confirmed_at) {
+        const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
         const name =
           (typeof meta.name === "string" && meta.name.trim()) ||
           (typeof meta.full_name === "string" && meta.full_name.trim()) ||
@@ -85,23 +119,29 @@ export async function GET(request: Request) {
         console.info(
           "[auth] callback releasing registration outbox",
           JSON.stringify({
-            userId: user.id,
+            userId: authUser.id,
             origin: url.origin,
             vercelEnv: process.env.VERCEL_ENV ?? "local",
+            emailConfirmedAt: authUser.email_confirmed_at,
+            via: code ? "code" : "token_hash",
           }),
         );
-        // Await release so verification links do not depend on after()/cron.
         await sendAdminNewUserEmail({
           name,
-          email: user.email!,
-          userId: user.id,
-          registeredAtIso: user.created_at ?? new Date().toISOString(),
+          email: authUser.email,
+          userId: authUser.id,
+          registeredAtIso: authUser.created_at ?? new Date().toISOString(),
           admin: service,
-          authUser: user,
+          authUser,
           includeWelcome: true,
           processExistingOnly: true,
           skipIdWait: true,
         });
+      } else {
+        console.info(
+          "[auth] callback skip registration outbox: email not confirmed yet",
+          JSON.stringify({ userId, hasConfirmedAt: Boolean(authUser?.email_confirmed_at) }),
+        );
       }
     }
   } catch (e) {

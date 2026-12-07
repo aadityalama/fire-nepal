@@ -197,6 +197,27 @@ export function isAuthEmailVerified(user: User | null | undefined, legacyVerifie
   return Boolean(user?.email_confirmed_at);
 }
 
+/**
+ * Legacy `sent_at` is NOT NULL DEFAULT now() (pre-outbox schema).
+ * Pending/deferred rows must not look "delivered": use epoch until a real send/skip.
+ * Authoritative delivery signal remains delivery_status + resend_id (non-mock).
+ */
+export const OUTBOX_NOT_DELIVERED_SENT_AT = "1970-01-01T00:00:00.000Z";
+
+async function loadAuthoritativeAuthUser(
+  admin: ServiceSb,
+  userId: string,
+  fallback: User | null | undefined,
+): Promise<User | null> {
+  try {
+    const { data, error } = await admin.auth.admin.getUserById(userId);
+    if (!error && data?.user) return data.user;
+  } catch {
+    /* fall through */
+  }
+  return fallback ?? null;
+}
+
 type ProfileNotifySnapshot = {
   fullName: string;
   fireNepalId: string | null;
@@ -321,16 +342,22 @@ async function markOutbox(
     registration_method?: string | null;
     next_retry_at?: string | null;
     attempt_count?: number;
+    sent_at?: string | null;
   },
   opts?: { touchSentAt?: boolean },
 ): Promise<void> {
   const touchSentAt = opts?.touchSentAt ?? (patch.delivery_status === "sent" || patch.delivery_status === "skipped");
+  const { sent_at: patchSentAt, ...rest } = patch;
   const { error } = await admin
     .from("admin_new_user_emails")
     .update({
-      ...patch,
+      ...rest,
       updated_at: new Date().toISOString(),
-      ...(touchSentAt ? { sent_at: new Date().toISOString() } : {}),
+      ...(touchSentAt
+        ? { sent_at: new Date().toISOString() }
+        : patchSentAt !== undefined && patchSentAt !== null
+          ? { sent_at: patchSentAt }
+          : {}),
     })
     .eq("id", rowId);
   if (error) {
@@ -417,6 +444,8 @@ export async function enqueueRegistrationNotification(params: {
       user_id: userId,
       email,
       delivery_status: "pending" as const,
+      // Column is NOT NULL DEFAULT now(); epoch = not delivered yet (status/resend_id are SOT).
+      sent_at: OUTBOX_NOT_DELIVERED_SENT_AT,
       subject: null,
       provider_message: null,
       resend_id: null,
@@ -585,15 +614,8 @@ export async function processRegistrationOutboxRow(params: {
       );
     }
 
-    let authUser = params.authUser ?? null;
-    if (!authUser) {
-      try {
-        const { data } = await admin.auth.admin.getUserById(userId);
-        authUser = data?.user ?? null;
-      } catch {
-        authUser = null;
-      }
-    }
+    // Authoritative verification comes from Auth Admin API (not a stale client session user).
+    const authUser = await loadAuthoritativeAuthUser(admin, userId, params.authUser);
 
     const profile = await loadProfileForNotify(admin, userId);
     const fireNepalId = profile?.fireNepalId ?? row.fire_nepal_id ?? null;
@@ -608,6 +630,7 @@ export async function processRegistrationOutboxRow(params: {
           delivery_status: "pending",
           provider_message: "awaiting_fire_nepal_id",
           next_retry_at: new Date(Date.now() + AWAITING_FIRE_NEPAL_ID_RETRY_MS).toISOString(),
+          sent_at: OUTBOX_NOT_DELIVERED_SENT_AT,
         },
         { touchSentAt: false },
       );
@@ -616,6 +639,7 @@ export async function processRegistrationOutboxRow(params: {
     }
 
     // Welcome emails wait for verified account email; release the same pending row later.
+    // Immediate processExistingOnly release ignores next_retry_at (cron is fallback only).
     if (notificationType === "user_welcome" && !isAuthEmailVerified(authUser, params.legacyVerified)) {
       await markOutbox(
         admin,
@@ -625,10 +649,19 @@ export async function processRegistrationOutboxRow(params: {
           provider_message: "awaiting_email_verification",
           fire_nepal_id: fireNepalId,
           next_retry_at: new Date(Date.now() + AWAITING_EMAIL_VERIFICATION_RETRY_MS).toISOString(),
+          sent_at: OUTBOX_NOT_DELIVERED_SENT_AT,
         },
         { touchSentAt: false },
       );
-      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_unverified_email", userId, rowId }));
+      console.info(
+        LOG_PREFIX,
+        JSON.stringify({
+          event: "defer_unverified_email",
+          userId,
+          rowId,
+          hasEmailConfirmedAt: Boolean(authUser?.email_confirmed_at),
+        }),
+      );
       return { ok: false, reason: "awaiting_email_verification" };
     }
 

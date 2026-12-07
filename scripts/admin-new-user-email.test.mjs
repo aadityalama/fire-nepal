@@ -351,6 +351,7 @@ function mockOutboxAdmin({
   /** @type {Map<string, any>} */
   const rows = new Map();
   const userId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const authState = { emailConfirmed: Boolean(emailConfirmed) };
 
   if (alreadySentAdmin) {
     rows.set("admin_new_member", {
@@ -541,7 +542,7 @@ function mockOutboxAdmin({
               id: userId,
               email: "new@example.com",
               created_at: "2026-08-21T06:00:00.000Z",
-              email_confirmed_at: emailConfirmed ? "2026-08-21T06:05:00.000Z" : null,
+              email_confirmed_at: authState.emailConfirmed ? "2026-08-21T06:05:00.000Z" : null,
               identities: [{ provider: "email" }],
               user_metadata: { name: "Test User" },
             },
@@ -552,7 +553,15 @@ function mockOutboxAdmin({
     },
   };
 
-  return { admin, inserts, rows, userId };
+  return {
+    admin,
+    inserts,
+    rows,
+    userId,
+    setEmailConfirmed(next) {
+      authState.emailConfirmed = Boolean(next);
+    },
+  };
 }
 
 test("dual enqueue creates admin + welcome rows; unverified welcome stays pending", async () => {
@@ -1329,6 +1338,121 @@ test("Preview test_recipient shared outbox does not suppress Production recipien
     assert.equal(rows.get("admin_new_member")?.resend_id, "re_prod_1");
     assert.equal(rows.get("user_welcome")?.resend_id, "re_prod_2");
     assert.notEqual(rows.get("admin_new_member")?.provider_message, "test_recipient");
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("live sequence: signup admin sent + welcome deferred → verify → welcome immediate (<5s), no duplicate", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
+  const { OUTBOX_NOT_DELIVERED_SENT_AT: epochSentAt } = await import(
+    "../src/lib/admin-new-user-email/outbox.ts"
+  );
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    ADMIN_NOTIFICATION_TEST_EMAIL: process.env.ADMIN_NOTIFICATION_TEST_EMAIL,
+    USER_WELCOME_TEST_EMAIL: process.env.USER_WELCOME_TEST_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "prod-admin@example.com";
+  process.env.ADMIN_NOTIFICATION_TEST_EMAIL = "admin-test@example.com";
+  process.env.USER_WELCOME_TEST_EMAIL = "welcome-test@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "preview";
+
+  let sendCount = 0;
+  /** @type {any[]} */
+  const payloads = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      payloads.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify({ id: `re_live_${sendCount}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin, rows, inserts, userId, setEmailConfirmed } = mockOutboxAdmin({
+      emailConfirmed: false,
+      fireNepalId: "FN-2026-000241",
+    });
+
+    // 1) Signup (unverified): admin sends, welcome defers.
+    const signup = await sendAdminNewUserEmail({
+      name: "Live User",
+      email: "officialfirenepal@gmail.com",
+      userId,
+      registeredAtIso: "2026-12-07T09:52:54.000Z",
+      admin,
+      skipIdWait: true,
+    });
+    assert.equal(signup.ok, true);
+    assert.equal(sendCount, 1, "only admin should send while unverified");
+    assert.equal(rows.get("admin_new_member")?.delivery_status, "sent");
+    assert.equal(rows.get("admin_new_member")?.provider_message, "test_recipient");
+    assert.equal(rows.get("user_welcome")?.delivery_status, "pending");
+    assert.match(String(rows.get("user_welcome")?.provider_message ?? ""), /awaiting_email_verification/);
+    assert.equal(rows.get("user_welcome")?.attempt_count, 0);
+    assert.equal(rows.get("user_welcome")?.resend_id, null);
+    assert.equal(rows.get("user_welcome")?.sent_at, epochSentAt);
+    assert.ok(rows.get("user_welcome")?.next_retry_at, "deferred welcome schedules cron fallback");
+
+    // 2) Email verified → processExistingOnly must release immediately (ignore next_retry_at).
+    setEmailConfirmed(true);
+    __resetAdminNewUserEmailDedupeForTests();
+    const started = Date.now();
+    const verified = await sendAdminNewUserEmail({
+      name: "Live User",
+      email: "officialfirenepal@gmail.com",
+      userId,
+      registeredAtIso: "2026-12-07T09:52:54.000Z",
+      admin,
+      processExistingOnly: true,
+      skipIdWait: true,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(verified.welcome?.ok, true);
+    assert.equal(sendCount, 2, "welcome must send immediately after verification");
+    assert.deepEqual(payloads[1].to, ["welcome-test@example.com"]);
+    assert.equal(rows.get("user_welcome")?.delivery_status, "sent");
+    assert.equal(rows.get("user_welcome")?.provider_message, "test_recipient");
+    assert.equal(rows.get("user_welcome")?.resend_id, "re_live_2");
+    assert.notEqual(rows.get("user_welcome")?.sent_at, epochSentAt);
+    assert.ok(elapsed < 5000, `welcome release expected <5s, got ${elapsed}ms`);
+    assert.equal(inserts.filter((i) => i.notification_type === "user_welcome").length, 1, "no second welcome row");
+
+    // 3) Repeated verify/login must not duplicate.
+    __resetAdminNewUserEmailDedupeForTests();
+    const again = await sendAdminNewUserEmail({
+      name: "Live User",
+      email: "officialfirenepal@gmail.com",
+      userId,
+      registeredAtIso: "2026-12-07T09:52:54.000Z",
+      admin,
+      processExistingOnly: true,
+      skipIdWait: true,
+    });
+    assert.equal(again.reason, "already_sent");
+    assert.equal(sendCount, 2, "no duplicate Resend after already-sent welcome");
   } finally {
     globalThis.fetch = originalFetch;
     __resetAdminNewUserEmailDedupeForTests();

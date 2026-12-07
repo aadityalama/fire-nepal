@@ -17,6 +17,7 @@ import {
 import { canCallProtectedUserApis, isAuthSurfacePath, sessionFromSignInIsReady } from "@/lib/auth-session-gate";
 import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
 import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
+import { notifyRegistrationEmailsClient } from "@/lib/admin-new-user-email/client-notify";
 import { getAuthRuntimeOrigin, getPublicSiteOrigin } from "@/lib/public-site-url";
 import {
   clearSupabaseAuthTokenCookiesInBrowser,
@@ -437,6 +438,13 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           setUser(pu);
           setLoading(false);
           saveProductAuthSession({ version: 1, user: pu, accessToken: "mock" }, { persistent: rememberMe });
+          // Cover "I confirmed — sign in" / magic-link then login: release pending welcome if verified.
+          if (pu.emailVerified) {
+            await notifyRegistrationEmailsClient({
+              userId: authUser.id,
+              reason: "email_verified",
+            });
+          }
           return { ok: true };
         } catch (e) {
           console.error("[auth] Authentication error", e);
@@ -521,15 +529,8 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
         const identities = data.user?.identities;
         const isExistingUserSignupAttempt = Array.isArray(identities) && identities.length === 0;
         if (data.user && !isExistingUserSignupAttempt) {
-          const notifyOrigin = getAuthRuntimeOrigin();
-          if (notifyOrigin) {
-            void fetch(`${notifyOrigin}/api/admin-notifications/new-user`, {
-              method: "POST",
-              credentials: "include",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ userId: data.user.id }),
-            }).catch((e) => console.error("[auth] admin new-user notify:", e));
-          }
+          // Await durable enqueue before navigating to /verify-email (mobile cancels void fetch).
+          await notifyRegistrationEmailsClient({ userId: data.user.id, reason: "signup" });
         } else if (data.user && isExistingUserSignupAttempt) {
           console.info("[auth] skip admin new-user notify: existing user sign-up attempt");
         }
@@ -621,17 +622,12 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             console.error("[auth] user_profiles upsert after verify:", profileRes.error);
           }
         }
-        // Release pending welcome (and any deferred admin) immediately after OTP verify.
-        // Must hit THIS deployment's API (Preview), not Production via NEXT_PUBLIC_SITE_URL.
-        const notifyOrigin = getAuthRuntimeOrigin();
-        if (notifyOrigin) {
-          void fetch(`${notifyOrigin}/api/admin-notifications/new-user`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ userId: data.user.id, reason: "email_verified" }),
-          }).catch((e) => console.error("[auth] post-verify registration notify:", e));
-        }
+        // Await welcome release before UI navigates — void fetch is cancelled on mobile Safari.
+        // Same-origin relative URL keeps Preview isolated from Production SITE_URL.
+        await notifyRegistrationEmailsClient({
+          userId: data.user.id,
+          reason: "email_verified",
+        });
         return { ok: true as const };
       } catch (e) {
         return { ok: false as const, error: e instanceof Error ? e.message : "Verification failed." };
