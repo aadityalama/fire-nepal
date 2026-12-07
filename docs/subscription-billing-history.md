@@ -16,18 +16,32 @@ No duplicate subscription/payment schema was introduced.
 
 ## Migration requirements (additive only — needs explicit production approval)
 
-File: `supabase/migrations/20261207160000_revenue_events_billing_receipt_columns.sql`
+Canonical migration: `supabase/migrations/20261207160000_revenue_events_billing_receipt_columns.sql`  
+Operator paste copy: `docs/sql/prod-billing-columns-migration.sql`
 
 Adds nullable/defaulted columns on `revenue_events`:
 
 - `receipt_number`, `currency`, `payment_status`, `purchase_type`
 - `period_start`, `period_end`
 - `original_amount_npr`, `discount_amount_npr`
-- RLS `SELECT` own rows for `authenticated`
-- Backfills receipt numbers + paid/refunded status where evidence exists
+- RLS `SELECT` own rows for `authenticated` (no insert/update/delete policies)
+- Backfills receipt numbers + paid/refunded status only where verified ledger evidence exists
+- Wrapped in `BEGIN`…`COMMIT` — any error rolls the whole script back
 
 **Do not apply to production without explicit approval.**  
 The app degrades gracefully if columns are missing (falls back to base ledger select + deterministic receipt ids).
+
+### Operator sequence (Supabase SQL Editor)
+
+1. **Preflight (read-only):** `docs/sql/prod-billing-columns-preflight-readonly.sql`  
+   Expect billing-column query = **0 rows** and verdict `READY` before first apply.
+2. **Atomic migration:** paste `docs/sql/prod-billing-columns-migration.sql` as **one** script.  
+   Do not split statements across separate runs.
+3. **Post-verify (read-only):** `docs/sql/prod-billing-columns-post-verify-readonly.sql`  
+   Expect verdict `PASS: billing columns migration verified`.
+
+Preserves all existing `revenue_events`, `membership_requests`, and `user_profiles` rows.  
+Does not mark unmatched approved requests as paid. Zero-amount adjustments stay non-paid.
 
 ## Feature surfaces
 
