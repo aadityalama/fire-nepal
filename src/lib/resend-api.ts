@@ -8,11 +8,17 @@ export type ResendEmailPayload = {
   subject: string;
   html: string;
   text: string;
+  /** Optional Resend Idempotency-Key (dedupes identical sends for ~24h). */
+  idempotencyKey?: string;
 };
 
 export type ResendSendResult =
   | { ok: true; status: number; message: string; id?: string }
   | { ok: false; status: number; message: string };
+
+function redactEmailLike(s: string): string {
+  return s.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted]");
+}
 
 /** From address: Resend docs recommend `RESEND_FROM_EMAIL`; `EMAIL_FROM` is supported as an alias. */
 export function resolveResendFromAddress(): string {
@@ -36,17 +42,28 @@ export async function sendEmailViaResend(payload: ResendEmailPayload): Promise<R
 
   try {
     console.info("[resend] sending email", {
-      to: payload.to,
-      subject: payload.subject,
-      from: payload.from,
+      toCount: payload.to.length,
+      subject: redactEmailLike(payload.subject).slice(0, 120),
+      from: redactEmailLike(payload.from),
+      hasIdempotencyKey: Boolean(payload.idempotencyKey?.trim()),
     });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    };
+    const idem = payload.idempotencyKey?.trim();
+    if (idem) headers["Idempotency-Key"] = idem.slice(0, 256);
+
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
+      headers,
+      body: JSON.stringify({
+        from: payload.from,
+        to: payload.to,
+        subject: payload.subject,
+        html: payload.html,
+        text: payload.text,
+      }),
     });
 
     if (response.ok) {
@@ -61,7 +78,7 @@ export async function sendEmailViaResend(payload: ResendEmailPayload): Promise<R
       return { ok: true, status: response.status, message: "Email sent", id };
     }
 
-    const details = (await response.text()).slice(0, 500);
+    const details = redactEmailLike(await response.text()).slice(0, 500);
     console.error("[resend] provider rejected email", { status: response.status, details });
     return {
       ok: false,
@@ -70,7 +87,7 @@ export async function sendEmailViaResend(payload: ResendEmailPayload): Promise<R
     };
   } catch (e) {
     const message = e instanceof Error ? e.message : "Unknown Resend network error";
-    console.error("[resend] network error", message);
+    console.error("[resend] network error", redactEmailLike(message));
     return {
       ok: false,
       status: 0,
