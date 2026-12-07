@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server";
 import { getRegistrationDeliveryDiagnostics } from "@/lib/admin-new-user-email/env";
-import {
-  detectRegistrationMethod,
-  scheduleAdminNotification,
-} from "@/lib/admin-new-user-email/outbox";
+import { detectRegistrationMethod } from "@/lib/admin-new-user-email/outbox";
 import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -17,9 +15,9 @@ type Body = { userId?: string; reason?: string };
 const LOG_PREFIX = "[FIRE Nepal registration-notify]";
 
 /**
- * Called after Supabase signUp (and OTP / email verification) so emails never block registration.
- * Persists durable admin_new_member + user_welcome outbox rows, then delivers immediately
- * once FIRE Nepal ID is committed. Cron is fallback only for failed/interrupted sends.
+ * Called after Supabase signUp (and OTP / email verification).
+ * Awaits durable outbox enqueue + immediate delivery so automatic registration
+ * does not depend on after()/cron surviving the request.
  *
  * reason=email_verified → process existing outbox only (never invent historical emails on login).
  */
@@ -90,39 +88,62 @@ export async function POST(req: Request) {
   console.info(
     LOG_PREFIX,
     JSON.stringify({
-      event: "registration_notify_queued",
+      event: "registration_notify_start",
       userId: u.id,
       hasFireNepalId: Boolean(profileRow?.fire_nepal_id?.trim()),
       emailVerified: Boolean(u.email_confirmed_at),
-      mode: "immediate",
+      mode: "immediate_await",
       reason: reason || "signup",
       processExistingOnly,
       delivery: diagnostics,
     }),
   );
 
-  // Never block the HTTP response on Resend; deliver in after()/background within 1–5s.
-  scheduleAdminNotification(async () => {
-    await sendAdminNewUserEmail({
-      name,
-      email,
-      userId: u.id,
-      registeredAtIso,
-      admin,
-      authUser: u,
-      registrationMethod,
-      includeWelcome: true,
-      processExistingOnly,
-      // Post-verify: skip the FIRE Nepal ID wait loop — ID already exists for recovery/release.
-      skipIdWait: processExistingOnly,
-    });
+  // Await durable enqueue + delivery. Client signup/verify already fire-and-forget this API,
+  // so awaiting here does not block the registration UX and removes after()/cron dependency.
+  const result = await sendAdminNewUserEmail({
+    name,
+    email,
+    userId: u.id,
+    registeredAtIso,
+    admin,
+    authUser: u,
+    registrationMethod,
+    includeWelcome: true,
+    processExistingOnly,
+    // Post-verify: skip the FIRE Nepal ID wait loop — ID already exists for release.
+    skipIdWait: processExistingOnly,
   });
+
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "registration_notify_complete",
+      userId: u.id,
+      reason: reason || "signup",
+      processExistingOnly,
+      adminReason: result.reason ?? (result.ok ? "ok" : "failed"),
+      welcomeReason: result.welcome?.reason ?? (result.welcome?.ok ? "ok" : null),
+    }),
+  );
 
   return NextResponse.json({
     ok: true,
-    mode: "immediate",
+    mode: "immediate_await",
     reason: reason || "signup",
     processExistingOnly,
     delivery: diagnostics,
+    admin: {
+      ok: result.ok,
+      skipped: result.skipped ?? false,
+      reason: result.reason ?? null,
+    },
+    welcome: result.welcome
+      ? {
+          ok: result.welcome.ok,
+          skipped: result.welcome.skipped ?? false,
+          reason: result.welcome.reason ?? null,
+        }
+      : null,
   });
 }

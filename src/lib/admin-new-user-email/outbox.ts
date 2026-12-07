@@ -11,6 +11,7 @@ import {
 } from "@/lib/admin-new-user-email/email-templates";
 import {
   getRegistrationDeliveryDiagnostics,
+  isAdminNotificationProductionEnv,
   isRealOrTestDeliveryMode,
   resolveAdminNotificationDelivery,
   resolveWelcomeNotificationDelivery,
@@ -97,6 +98,16 @@ export function isMockOutboxDelivery(row: {
   return msg.startsWith("mock:") || rid.startsWith("mock_");
 }
 
+/**
+ * Preview test-inbox Resend acceptance (`provider_message=test_recipient`).
+ * Must never permanently suppress Production admin/member delivery on a shared outbox.
+ */
+export function isPreviewTestOutboxDelivery(row: {
+  provider_message?: string | null;
+}): boolean {
+  return (row.provider_message ?? "").trim() === "test_recipient";
+}
+
 function canReopenMockForRealDelivery(
   notificationType: RegistrationNotificationType,
   memberEmail: string,
@@ -105,6 +116,38 @@ function canReopenMockForRealDelivery(
     return isRealOrTestDeliveryMode(resolveAdminNotificationDelivery().mode);
   }
   return isRealOrTestDeliveryMode(resolveWelcomeNotificationDelivery(memberEmail).mode);
+}
+
+/**
+ * Whether a terminal outbox row may be reopened for the current deployment's delivery mode.
+ * - mock → reopen when real/test delivery is available
+ * - Preview test_recipient → reopen only in Production (never suppress prod recipients)
+ * - Production real sent → never reopen (duplicate protection)
+ */
+export function canReopenOutboxForCurrentDelivery(
+  notificationType: RegistrationNotificationType,
+  memberEmail: string,
+  row: {
+    delivery_status?: string | null;
+    provider_message?: string | null;
+    resend_id?: string | null;
+  },
+): boolean {
+  const status = (row.delivery_status ?? "").trim();
+  if (status !== "sent" && status !== "skipped") return false;
+
+  if (isMockOutboxDelivery(row)) {
+    return canReopenMockForRealDelivery(notificationType, memberEmail);
+  }
+
+  if (isPreviewTestOutboxDelivery(row) && isAdminNotificationProductionEnv()) {
+    if (notificationType === "admin_new_member") {
+      return resolveAdminNotificationDelivery().mode === "production";
+    }
+    return resolveWelcomeNotificationDelivery(memberEmail).mode === "production";
+  }
+
+  return false;
 }
 
 /** @deprecated Prefer registrationNotificationIdempotencyKey("admin_new_member", userId). */
@@ -330,10 +373,11 @@ export async function enqueueRegistrationNotification(params: {
           return { ok: false, reason: "outbox_unavailable" };
         }
         if (legacy.data?.id) {
-          const reopenLegacy =
-            isMockOutboxDelivery(legacy.data) &&
-            (legacy.data.delivery_status === "sent" || legacy.data.delivery_status === "skipped") &&
-            canReopenMockForRealDelivery("admin_new_member", (legacy.data.email ?? email).trim().toLowerCase());
+          const reopenLegacy = canReopenOutboxForCurrentDelivery(
+            "admin_new_member",
+            (legacy.data.email ?? email).trim().toLowerCase(),
+            legacy.data,
+          );
           if (legacy.data.delivery_status === "sent" && !reopenLegacy) {
             return { ok: true, skipped: true, reason: "already_sent", rowId: legacy.data.id };
           }
@@ -355,13 +399,11 @@ export async function enqueueRegistrationNotification(params: {
     }
 
     if (existing.data?.id) {
-      const reopenExisting =
-        isMockOutboxDelivery(existing.data) &&
-        (existing.data.delivery_status === "sent" || existing.data.delivery_status === "skipped") &&
-        canReopenMockForRealDelivery(
-          params.notificationType,
-          (existing.data.email ?? email).trim().toLowerCase(),
-        );
+      const reopenExisting = canReopenOutboxForCurrentDelivery(
+        params.notificationType,
+        (existing.data.email ?? email).trim().toLowerCase(),
+        existing.data,
+      );
       if (existing.data.delivery_status === "sent" && !reopenExisting) {
         return { ok: true, skipped: true, reason: "already_sent", rowId: existing.data.id };
       }
@@ -414,17 +456,23 @@ export async function enqueueRegistrationNotification(params: {
         .eq("notification_type", params.notificationType)
         .maybeSingle();
       if (again.data?.id) {
-        const reopenRace =
-          isMockOutboxDelivery(again.data) &&
-          (again.data.delivery_status === "sent" || again.data.delivery_status === "skipped") &&
-          canReopenMockForRealDelivery(
-            params.notificationType,
-            (again.data.email ?? email).trim().toLowerCase(),
-          );
+        const reopenRace = canReopenOutboxForCurrentDelivery(
+          params.notificationType,
+          (again.data.email ?? email).trim().toLowerCase(),
+          again.data,
+        );
         if (again.data.delivery_status === "sent" && !reopenRace) {
           return { ok: true, skipped: true, reason: "already_sent", rowId: again.data.id };
         }
-        return { ok: true, rowId: again.data.id, reason: reopenRace ? "reopen_mock" : "already_enqueued" };
+        return {
+          ok: true,
+          rowId: again.data.id,
+          reason: reopenRace
+            ? isMockOutboxDelivery(again.data)
+              ? "reopen_mock"
+              : "reopen_preview_test"
+            : "already_enqueued",
+        };
       }
       return { ok: true, skipped: true, reason: "already_enqueued", rowId: again.data?.id };
     }
@@ -489,16 +537,17 @@ export async function processRegistrationOutboxRow(params: {
 
   const userId = row.user_id;
   const memberEmailForRouting = (row.email ?? "").trim().toLowerCase();
-  const mockRow = isMockOutboxDelivery(row);
-  const reopenMock =
-    mockRow &&
-    (row.delivery_status === "sent" || row.delivery_status === "skipped") &&
-    canReopenMockForRealDelivery(notificationType, memberEmailForRouting);
+  const reopenRow = canReopenOutboxForCurrentDelivery(notificationType, memberEmailForRouting, row);
+  const reopenReason = isMockOutboxDelivery(row)
+    ? "reopen_after_mock"
+    : isPreviewTestOutboxDelivery(row)
+      ? "reopen_after_preview_test"
+      : "reopen_after_non_prod";
 
-  if (row.delivery_status === "sent" && !reopenMock) {
+  if (row.delivery_status === "sent" && !reopenRow) {
     return { ok: true, skipped: true, reason: "already_sent" };
   }
-  if (row.delivery_status === "skipped" && !reopenMock) {
+  if (row.delivery_status === "skipped" && !reopenRow) {
     return { ok: true, skipped: true, reason: "already_skipped" };
   }
 
@@ -507,13 +556,13 @@ export async function processRegistrationOutboxRow(params: {
   inflightKeys.add(key);
 
   try {
-    if (reopenMock) {
+    if (reopenRow) {
       await markOutbox(
         admin,
         rowId,
         {
           delivery_status: "pending",
-          provider_message: "reopen_after_mock",
+          provider_message: reopenReason,
           resend_id: null,
           attempt_count: 0,
           next_retry_at: new Date().toISOString(),
@@ -522,11 +571,17 @@ export async function processRegistrationOutboxRow(params: {
       );
       row.delivery_status = "pending";
       row.attempt_count = 0;
-      row.provider_message = "reopen_after_mock";
+      row.provider_message = reopenReason;
       row.resend_id = null;
       console.info(
         LOG_PREFIX,
-        JSON.stringify({ event: "reopen_mock_outbox_row", userId, type: notificationType, rowId }),
+        JSON.stringify({
+          event: "reopen_outbox_row",
+          userId,
+          type: notificationType,
+          rowId,
+          reason: reopenReason,
+        }),
       );
     }
 
@@ -1100,11 +1155,11 @@ export async function notifyRegistrationEmails(params: {
       notificationType: RegistrationNotificationType,
     ): { ok: boolean; rowId?: string; skipped?: boolean; reason?: string } => {
       if (!row?.id) return { ok: true, skipped: true, reason: "no_outbox_row" };
-      const mock = isMockOutboxDelivery(row);
-      const reopen =
-        mock &&
-        (row.delivery_status === "sent" || row.delivery_status === "skipped") &&
-        canReopenMockForRealDelivery(notificationType, (row.email ?? email).trim().toLowerCase());
+      const reopen = canReopenOutboxForCurrentDelivery(
+        notificationType,
+        (row.email ?? email).trim().toLowerCase(),
+        row,
+      );
       if (row.delivery_status === "sent" && !reopen) {
         return { ok: true, rowId: row.id, skipped: true, reason: "already_sent" };
       }

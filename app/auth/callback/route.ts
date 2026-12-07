@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { Database } from "@/types/supabase-database";
-import { scheduleAdminNotification, sendAdminNewUserEmail } from "@/lib/admin-notifications";
+import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
 import { sanitizeInternalNextPath } from "@/lib/auth-redirect";
 import {
   evaluateAuthCookieWrite,
@@ -11,6 +11,9 @@ import {
 } from "@/lib/supabase/auth-cookie-recovery";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -87,18 +90,17 @@ export async function GET(request: Request) {
             vercelEnv: process.env.VERCEL_ENV ?? "local",
           }),
         );
-        scheduleAdminNotification(async () => {
-          await sendAdminNewUserEmail({
-            name,
-            email: user.email!,
-            userId: user.id,
-            registeredAtIso: user.created_at ?? new Date().toISOString(),
-            admin: service,
-            authUser: user,
-            includeWelcome: true,
-            processExistingOnly: true,
-            skipIdWait: true,
-          });
+        // Await release so verification links do not depend on after()/cron.
+        await sendAdminNewUserEmail({
+          name,
+          email: user.email!,
+          userId: user.id,
+          registeredAtIso: user.created_at ?? new Date().toISOString(),
+          admin: service,
+          authUser: user,
+          includeWelcome: true,
+          processExistingOnly: true,
+          skipIdWait: true,
         });
       }
     }
