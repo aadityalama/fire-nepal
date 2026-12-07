@@ -623,19 +623,19 @@ export function SubscriptionBillingPage() {
 
           <section className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <CompactStat
-              label="Lifetime paid (verified)"
+              label="Total subscription paid"
               value={
                 sub.lifetime.currenciesMixedWithoutConversion
                   ? "Mixed currencies"
                   : formatMoney(sub.lifetime.lifetimePaidNpr ?? sub.lifetime.byCurrency[0]?.lifetimePaid ?? 0, "NPR")
               }
-              hint="Ledger Paid only · refunds deducted"
+              hint="Total verified subscription payments, minus refunds"
               light={light}
             />
             <CompactStat
               label="Successful payments"
               value={String(sub.lifetime.totalSuccessfulPayments)}
-              hint="Verified revenue_events only"
+              hint="Total completed subscription payments"
               light={light}
             />
             <CompactStat
