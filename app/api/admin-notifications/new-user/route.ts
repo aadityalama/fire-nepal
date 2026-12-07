@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { scheduleAdminNotification, sendAdminNewUserEmail } from "@/lib/admin-notifications";
+import {
+  detectRegistrationMethod,
+  scheduleAdminNotification,
+} from "@/lib/admin-new-user-email/outbox";
+import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
@@ -13,8 +17,8 @@ const LOG_PREFIX = "[FIRE Nepal admin-notify]";
 
 /**
  * Called by the browser after Supabase `signUp` succeeds so admin email does not block signup.
- * The service role loads the user by id (client cannot forge arbitrary profiles).
- * Email send is fire-and-forget via `scheduleAdminNotification` — registration never fails on notify errors.
+ * The service role loads the user + profile (client cannot forge trusted membership / FIRE Nepal ID).
+ * Delivery is enqueued in the durable outbox and processed in the background.
  */
 export async function POST(req: Request) {
   if (!isSupabaseConfigured()) {
@@ -77,11 +81,34 @@ export async function POST(req: Request) {
     (typeof meta.full_name === "string" && meta.full_name.trim()) ||
     "";
 
-  const { data: profileRow } = await admin.from("user_profiles").select("full_name").eq("id", u.id).maybeSingle();
+  const { data: profileRow } = await admin
+    .from("user_profiles")
+    .select("full_name, fire_nepal_id")
+    .eq("id", u.id)
+    .maybeSingle();
+
   const name = profileRow?.full_name?.trim() || metaName || "";
   const registeredAtIso = u.created_at ?? new Date().toISOString();
+  const registrationMethod = detectRegistrationMethod(u);
 
-  console.info(LOG_PREFIX, JSON.stringify({ event: "signup_notify_queued", userId: u.id }));
+  // Require profile row (created by auth trigger). FIRE Nepal ID may still be catching up —
+  // outbox will retry until fire_nepal_id is present; we never invent an ID.
+  if (!profileRow) {
+    console.info(
+      LOG_PREFIX,
+      JSON.stringify({ event: "skip_new_user", reason: "profile_not_ready", userId: u.id }),
+    );
+    // Still enqueue via background once — notify path will defer until ID exists if profile appears.
+  }
+
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "signup_notify_queued",
+      userId: u.id,
+      hasFireNepalId: Boolean(profileRow?.fire_nepal_id?.trim()),
+    }),
+  );
 
   scheduleAdminNotification(async () => {
     await sendAdminNewUserEmail({
@@ -90,6 +117,8 @@ export async function POST(req: Request) {
       userId: u.id,
       registeredAtIso,
       admin,
+      authUser: u,
+      registrationMethod,
     });
   });
 

@@ -64,6 +64,8 @@ export async function POST(req: Request) {
       email: result.user.email,
       userId: result.user.id,
       registeredAtIso: result.user.createdAt,
+      registrationMethod: "Legacy OTP",
+      legacyVerified: true,
     });
   });
 
