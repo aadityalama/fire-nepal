@@ -3,8 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { BellRing, Loader2, MoreVertical, Pencil, Trash2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
+import { EliteUpgradeCard } from "@/components/family-household/EliteUpgradeCard";
+import { EliteUpgradeModal } from "@/components/family-household/EliteUpgradeModal";
+import { useFireMembership } from "@/contexts/FireMembershipContext";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
+import {
+  canOwnFamilyHousehold,
+  isFamilyEliteRequiredError,
+} from "@/lib/family-household/elite-upgrade";
 import type {
   FamilyHousehold,
   FamilyHouseholdInvitation,
@@ -27,7 +34,9 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
   const { resolvedTheme } = useFireTheme();
   const light = resolvedTheme === "light";
   const { user, authMode } = useProductAuth();
+  const { membership } = useFireMembership();
   const signedIn = Boolean(user) && authMode === "supabase";
+  const isEliteOwner = canOwnFamilyHousehold(membership.accessPlan);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -42,10 +51,28 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
   const [preview, setPreview] = useState<FamilyNotifyPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [groupMenu, setGroupMenu] = useState(false);
+  const [eliteUpgradeOpen, setEliteUpgradeOpen] = useState(false);
   const canManageGroup =
     detail?.household.id === activeId &&
     detail?.membership.role === "owner" &&
     !familyWritesPaused;
+
+  const openEliteUpgrade = useCallback(() => {
+    setLoadError(null);
+    setEliteUpgradeOpen(true);
+  }, []);
+
+  const handleFamilyApiDenial = useCallback(
+    (message: string, opts?: { toast?: boolean }) => {
+      if (isFamilyEliteRequiredError(message)) {
+        openEliteUpgrade();
+        return true;
+      }
+      if (opts?.toast !== false) toast.error(message);
+      return false;
+    },
+    [openEliteUpgrade],
+  );
 
   const btnBase =
     "relative z-10 inline-flex min-h-[48px] touch-manipulation items-center justify-center gap-2 rounded-xl px-4 text-xs font-black transition active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60 sm:min-h-[44px]";
@@ -131,6 +158,10 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       toast.error("Sign in required to create a family household");
       return;
     }
+    if (!isEliteOwner) {
+      openEliteUpgrade();
+      return;
+    }
     setBusy(true);
     try {
       const r = await fetch("/api/family-households", {
@@ -142,8 +173,11 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; household?: FamilyHousehold };
       if (!r.ok || !j.ok || !j.household) {
         const msg = j.error ?? `Could not create household (${r.status})`;
+        if (handleFamilyApiDenial(msg, { toast: true })) {
+          setLoadError(null);
+          return;
+        }
         setLoadError(msg);
-        toast.error(msg);
         return;
       }
       toast.success("Family household created");
@@ -152,8 +186,11 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       await refresh();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Network error creating household";
+      if (handleFamilyApiDenial(msg)) {
+        setLoadError(null);
+        return;
+      }
       setLoadError(msg);
-      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -162,6 +199,10 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
   const invite = async () => {
     if (!activeId || !inviteEmail.trim()) {
       toast.error("Enter a family member email");
+      return;
+    }
+    if (!isEliteOwner) {
+      openEliteUpgrade();
       return;
     }
     setBusy(true);
@@ -179,7 +220,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
         emailError?: string;
       };
       if (!r.ok || !j.ok) {
-        toast.error(j.error ?? "Invite failed");
+        handleFamilyApiDenial(j.error ?? "Invite failed");
         return;
       }
       if (j.emailSent) toast.success("Invitation email sent");
@@ -187,7 +228,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       setInviteEmail("");
       await loadDetail(activeId);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Network error sending invite");
+      handleFamilyApiDenial(e instanceof Error ? e.message : "Network error sending invite");
     } finally {
       setBusy(false);
     }
@@ -222,9 +263,9 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const j = await r.json().catch(() => ({}));
+      const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!r.ok || !j.ok) {
-        toast.error(j.error ?? "Could not update family group");
+        handleFamilyApiDenial(j.error ?? "Could not update family group");
         return;
       }
 
@@ -243,7 +284,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
 
       await refresh();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Network error");
+      handleFamilyApiDenial(e instanceof Error ? e.message : "Network error");
     } finally {
       setBusy(false);
     }
@@ -287,12 +328,12 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       });
       const j = (await r.json().catch(() => ({}))) as { ok?: boolean; preview?: FamilyNotifyPreview; error?: string };
       if (!r.ok || !j.ok || !j.preview) {
-        toast.error(j.error ?? "Could not build notify preview");
+        handleFamilyApiDenial(j.error ?? "Could not build notify preview");
         return;
       }
       setPreview(j.preview);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Network error building preview");
+      handleFamilyApiDenial(e instanceof Error ? e.message : "Network error building preview");
     } finally {
       setBusy(false);
     }
@@ -315,7 +356,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
         delivery?: { inAppSent: number; emailSent: number; emailFailed: number; rateLimited?: boolean };
       };
       if (!r.ok) {
-        toast.error(j.error ?? "Notify failed");
+        handleFamilyApiDenial(j.error ?? "Notify failed");
         return;
       }
       const d = j.delivery;
@@ -332,7 +373,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       }
       setPreview(null);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Network error sending notifications");
+      handleFamilyApiDenial(e instanceof Error ? e.message : "Network error sending notifications");
     } finally {
       setBusy(false);
     }
@@ -340,6 +381,10 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
 
   const removeMember = async (memberId: string) => {
     if (!activeId) return;
+    if (!isEliteOwner && detail?.membership.role === "owner") {
+      openEliteUpgrade();
+      return;
+    }
     setBusy(true);
     try {
       const r = await fetch(`/api/family-households/${activeId}/members/${memberId}`, {
@@ -348,13 +393,13 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
       });
       const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!r.ok || !j.ok) {
-        toast.error(j.error ?? "Could not remove member");
+        handleFamilyApiDenial(j.error ?? "Could not remove member");
         return;
       }
       toast.success("Member removed");
       await loadDetail(activeId);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Network error removing member");
+      handleFamilyApiDenial(e instanceof Error ? e.message : "Network error removing member");
     } finally {
       setBusy(false);
     }
@@ -397,7 +442,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
         ) : null}
       </div>
 
-      {loadError ? (
+      {loadError && !isFamilyEliteRequiredError(loadError) ? (
         <div
           role="alert"
           className={`mt-4 rounded-xl border px-3 py-3 text-xs font-semibold ${
@@ -413,12 +458,14 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
           <p className="text-sm font-semibold text-slate-700 dark:text-zinc-300">
             No household yet. Create one to invite family and notify shared reminders.
           </p>
+          {!isEliteOwner ? <EliteUpgradeCard onOpenModal={openEliteUpgrade} /> : null}
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               value={createName}
               onChange={(e) => setCreateName(e.target.value)}
               placeholder="Household name"
-              className={`min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold touch-manipulation sm:min-h-[44px] ${
+              disabled={!isEliteOwner}
+              className={`min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold touch-manipulation sm:min-h-[44px] disabled:opacity-60 ${
                 light ? "border-emerald-200 bg-white" : "border-white/10 bg-black/30 text-white"
               }`}
             />
@@ -426,15 +473,12 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
               type="button"
               disabled={busy || !signedIn}
               onClick={() => void createHousehold()}
-              className={`${btnBase} w-full border border-emerald-400/30 bg-emerald-500/15 text-emerald-950 dark:text-emerald-50 sm:w-auto`}
+              className={`${btnBase} w-full border border-amber-400/35 bg-gradient-to-r from-amber-500/20 to-amber-600/10 text-amber-950 dark:text-amber-50 sm:w-auto`}
             >
               {busy ? <Loader2 className="animate-spin" size={16} /> : <Users size={16} />}
               Create Family Household
             </button>
           </div>
-          <p className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
-            Owners need Elite access (server-enforced). Invited members can view shared reminders without Elite.
-          </p>
         </div>
       ) : (
         <div className="mt-4 grid gap-4">
@@ -495,11 +539,15 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
           ) : null}
 
           {detail && familyWritesPaused ? (
-            <p className="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-3 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-50">
-              {accessMode === "blocked"
-                ? "Family access is blocked while the owner is suspended or archived. Personal reminders still work. Nothing was deleted."
-                : "This Family Workspace is read-only until the owner renews Elite. Invitations, sharing, edits, mark-paid, and notifications are paused. Personal reminders still work."}
-            </p>
+            detail.membership.role === "owner" && accessMode === "readonly" ? (
+              <EliteUpgradeCard onOpenModal={openEliteUpgrade} />
+            ) : (
+              <p className="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-3 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-50">
+                {accessMode === "blocked"
+                  ? "Family access is blocked while the owner is suspended or archived. Personal reminders still work. Nothing was deleted."
+                  : "This Family Workspace is read-only until the owner renews Elite. Shared reminders stay visible. Personal reminders still work."}
+              </p>
+            )
           ) : null}
 
           {detail?.membership.role === "owner" && !familyWritesPaused ? (
@@ -658,6 +706,8 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
           </div>
         </div>
       ) : null}
+
+      <EliteUpgradeModal open={eliteUpgradeOpen} onClose={() => setEliteUpgradeOpen(false)} />
     </section>
   );
 }
