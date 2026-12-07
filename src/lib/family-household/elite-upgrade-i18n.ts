@@ -9,10 +9,6 @@ export type EliteUpgradeCopy = {
   pricePeriod: string;
   primaryCta: string;
   secondaryCta: string;
-  cardEyebrow: string;
-  cardTitle: string;
-  cardBody: string;
-  cardCta: string;
   inviteNote: string;
 };
 
@@ -31,11 +27,6 @@ const EN: EliteUpgradeCopy = {
   pricePeriod: "/ year",
   primaryCta: "Upgrade to Elite Now",
   secondaryCta: "Maybe Later",
-  cardEyebrow: "Elite feature",
-  cardTitle: "Smart Family Reminders",
-  cardBody:
-    "Create a Family Household, invite members, and share financial reminders with FIRE Nepal Elite. Invited members keep access without purchasing Elite.",
-  cardCta: "Upgrade to Elite",
   inviteNote: "Already invited? Open shared reminders from your household — Elite is only required for household owners.",
 };
 
@@ -54,11 +45,6 @@ const NP: EliteUpgradeCopy = {
   pricePeriod: "/ वर्ष",
   primaryCta: "अहिले Elite मा अपग्रेड गर्नुहोस्",
   secondaryCta: "पछि गर्नेछु",
-  cardEyebrow: "Elite सुविधा",
-  cardTitle: "Smart Family Reminders",
-  cardBody:
-    "FIRE Nepal Elite सँग Family Household बनाउनुहोस्, सदस्य आमन्त्रण गर्नुहोस्, र वित्तीय रिमाइन्डर साझा गर्नुहोस्। आमन्त्रित सदस्यहरूलाई Elite किन्न आवश्यक छैन।",
-  cardCta: "Elite मा अपग्रेड गर्नुहोस्",
   inviteNote:
     "पहिले नै आमन्त्रित हुनुहुन्छ? आफ्नो household बाट साझा रिमाइन्डर खोल्नुहोस् — Elite केवल household मालिकका लागि आवश्यक छ।",
 };

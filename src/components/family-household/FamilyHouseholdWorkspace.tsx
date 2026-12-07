@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { BellRing, Loader2, MoreVertical, Pencil, Trash2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
-import { EliteUpgradeCard } from "@/components/family-household/EliteUpgradeCard";
 import { EliteUpgradeModal } from "@/components/family-household/EliteUpgradeModal";
 import { useFireMembership } from "@/contexts/FireMembershipContext";
 import { useFireTheme } from "@/contexts/FireThemeContext";
@@ -458,14 +457,12 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
           <p className="text-sm font-semibold text-slate-700 dark:text-zinc-300">
             No household yet. Create one to invite family and notify shared reminders.
           </p>
-          {!isEliteOwner ? <EliteUpgradeCard onOpenModal={openEliteUpgrade} /> : null}
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               value={createName}
               onChange={(e) => setCreateName(e.target.value)}
               placeholder="Household name"
-              disabled={!isEliteOwner}
-              className={`min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold touch-manipulation sm:min-h-[44px] disabled:opacity-60 ${
+              className={`min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold touch-manipulation sm:min-h-[44px] ${
                 light ? "border-emerald-200 bg-white" : "border-white/10 bg-black/30 text-white"
               }`}
             />
@@ -473,7 +470,7 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
               type="button"
               disabled={busy || !signedIn}
               onClick={() => void createHousehold()}
-              className={`${btnBase} w-full border border-amber-400/35 bg-gradient-to-r from-amber-500/20 to-amber-600/10 text-amber-950 dark:text-amber-50 sm:w-auto`}
+              className={`${btnBase} w-full border border-emerald-400/30 bg-emerald-500/15 text-emerald-950 dark:text-emerald-50 sm:w-auto`}
             >
               {busy ? <Loader2 className="animate-spin" size={16} /> : <Users size={16} />}
               Create Family Household
@@ -539,15 +536,11 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
           ) : null}
 
           {detail && familyWritesPaused ? (
-            detail.membership.role === "owner" && accessMode === "readonly" ? (
-              <EliteUpgradeCard onOpenModal={openEliteUpgrade} />
-            ) : (
-              <p className="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-3 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-50">
-                {accessMode === "blocked"
-                  ? "Family access is blocked while the owner is suspended or archived. Personal reminders still work. Nothing was deleted."
-                  : "This Family Workspace is read-only until the owner renews Elite. Shared reminders stay visible. Personal reminders still work."}
-              </p>
-            )
+            <p className="rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-3 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-50">
+              {accessMode === "blocked"
+                ? "Family access is blocked while the owner is suspended or archived. Personal reminders still work. Nothing was deleted."
+                : "This Family Workspace is read-only until the owner renews Elite. Shared reminders stay visible. Personal reminders still work."}
+            </p>
           ) : null}
 
           {detail?.membership.role === "owner" && !familyWritesPaused ? (

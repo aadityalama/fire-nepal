@@ -940,15 +940,6 @@ export function SmartRemindersDashboard() {
                     <p className="text-[11px] font-semibold text-amber-950 dark:text-amber-50">
                       Explicit share required. Checking this alone does not expose private history to newly invited members.
                     </p>
-                    {!householdOptions.length && !isEliteOwner ? (
-                      <button
-                        type="button"
-                        onClick={() => setEliteUpgradeOpen(true)}
-                        className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 text-xs font-black text-amber-950 dark:text-amber-50"
-                      >
-                        Upgrade to Elite to create a Family Household
-                      </button>
-                    ) : null}
                     <label className="grid gap-1">
                       <span className="text-[11px] font-black uppercase tracking-wide text-slate-600 dark:text-zinc-400">Household</span>
                       <select
