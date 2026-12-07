@@ -14,7 +14,10 @@ import {
   resolveWelcomeNotificationDelivery,
 } from "@/lib/admin-new-user-email/env";
 import {
-  REGISTRATION_ENQUEUE_MAX_AGE_MS,
+  AWAITING_EMAIL_VERIFICATION_RETRY_MS,
+  AWAITING_FIRE_NEPAL_ID_RETRY_MS,
+  FIRE_NEPAL_ID_READY_POLL_MS,
+  FIRE_NEPAL_ID_READY_TIMEOUT_MS,
   registrationNotificationIdempotencyKey,
   type RegistrationNotificationType,
 } from "@/lib/admin-new-user-email/notification-types";
@@ -200,6 +203,47 @@ function nextRetryIso(attemptCount: number): string {
   return new Date(Date.now() + delay).toISOString();
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Poll until user_profiles.fire_nepal_id is committed (DB trigger assigns on insert).
+ * Returns the ID + when it was first observed so latency can be reported.
+ */
+export async function waitForFireNepalId(
+  admin: ServiceSb,
+  userId: string,
+  opts?: { timeoutMs?: number; pollMs?: number },
+): Promise<{ fireNepalId: string | null; observedAtIso: string | null; waitedMs: number }> {
+  const timeoutMs = opts?.timeoutMs ?? FIRE_NEPAL_ID_READY_TIMEOUT_MS;
+  const pollMs = opts?.pollMs ?? FIRE_NEPAL_ID_READY_POLL_MS;
+  const started = Date.now();
+
+  while (Date.now() - started <= timeoutMs) {
+    const profile = await loadProfileForNotify(admin, userId);
+    if (profile?.fireNepalId) {
+      const waitedMs = Date.now() - started;
+      console.info(
+        LOG_PREFIX,
+        JSON.stringify({
+          event: "fire_nepal_id_ready",
+          userId,
+          fireNepalId: profile.fireNepalId,
+          waitedMs,
+          observedAt: new Date().toISOString(),
+        }),
+      );
+      return { fireNepalId: profile.fireNepalId, observedAtIso: new Date().toISOString(), waitedMs };
+    }
+    await sleep(pollMs);
+  }
+
+  const waitedMs = Date.now() - started;
+  console.info(LOG_PREFIX, JSON.stringify({ event: "fire_nepal_id_wait_timeout", userId, waitedMs }));
+  return { fireNepalId: null, observedAtIso: null, waitedMs };
+}
+
 async function markOutbox(
   admin: ServiceSb,
   rowId: string,
@@ -213,10 +257,16 @@ async function markOutbox(
     next_retry_at?: string | null;
     attempt_count?: number;
   },
+  opts?: { touchSentAt?: boolean },
 ): Promise<void> {
+  const touchSentAt = opts?.touchSentAt ?? (patch.delivery_status === "sent" || patch.delivery_status === "skipped");
   const { error } = await admin
     .from("admin_new_user_emails")
-    .update({ ...patch, updated_at: new Date().toISOString(), sent_at: new Date().toISOString() })
+    .update({
+      ...patch,
+      updated_at: new Date().toISOString(),
+      ...(touchSentAt ? { sent_at: new Date().toISOString() } : {}),
+    })
     .eq("id", rowId);
   if (error) {
     console.error(
@@ -403,6 +453,53 @@ export async function processRegistrationOutboxRow(params: {
   inflightKeys.add(key);
 
   try {
+    let authUser = params.authUser ?? null;
+    if (!authUser) {
+      try {
+        const { data } = await admin.auth.admin.getUserById(userId);
+        authUser = data?.user ?? null;
+      } catch {
+        authUser = null;
+      }
+    }
+
+    const profile = await loadProfileForNotify(admin, userId);
+    const fireNepalId = profile?.fireNepalId ?? row.fire_nepal_id ?? null;
+
+    // SOT gate: both notifications wait for FIRE Nepal ID persistence.
+    // Do not burn attempt_count while waiting — cron is fallback only.
+    if (!fireNepalId) {
+      await markOutbox(
+        admin,
+        rowId,
+        {
+          delivery_status: "pending",
+          provider_message: "awaiting_fire_nepal_id",
+          next_retry_at: new Date(Date.now() + AWAITING_FIRE_NEPAL_ID_RETRY_MS).toISOString(),
+        },
+        { touchSentAt: false },
+      );
+      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_missing_fire_nepal_id", userId, type: notificationType, rowId }));
+      return { ok: false, reason: "awaiting_fire_nepal_id" };
+    }
+
+    // Welcome emails wait for verified account email; release the same pending row later.
+    if (notificationType === "user_welcome" && !isAuthEmailVerified(authUser, params.legacyVerified)) {
+      await markOutbox(
+        admin,
+        rowId,
+        {
+          delivery_status: "pending",
+          provider_message: "awaiting_email_verification",
+          fire_nepal_id: fireNepalId,
+          next_retry_at: new Date(Date.now() + AWAITING_EMAIL_VERIFICATION_RETRY_MS).toISOString(),
+        },
+        { touchSentAt: false },
+      );
+      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_unverified_email", userId, rowId }));
+      return { ok: false, reason: "awaiting_email_verification" };
+    }
+
     if (row.attempt_count >= row.max_attempts) {
       await markOutbox(admin, rowId, {
         delivery_status: "failed",
@@ -430,44 +527,6 @@ export async function processRegistrationOutboxRow(params: {
       return { ok: true, skipped: true, reason: "claim_lost" };
     }
 
-    let authUser = params.authUser ?? null;
-    if (!authUser) {
-      try {
-        const { data } = await admin.auth.admin.getUserById(userId);
-        authUser = data?.user ?? null;
-      } catch {
-        authUser = null;
-      }
-    }
-
-    const profile = await loadProfileForNotify(admin, userId);
-    const fireNepalId = profile?.fireNepalId ?? row.fire_nepal_id ?? null;
-
-    // SOT gate: both notifications wait for FIRE Nepal ID persistence.
-    if (!fireNepalId) {
-      await markOutbox(admin, rowId, {
-        delivery_status: "pending",
-        provider_message: "awaiting_fire_nepal_id",
-        next_retry_at: nextRetryIso(nextAttempt),
-        attempt_count: nextAttempt,
-      });
-      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_missing_fire_nepal_id", userId, type: notificationType, rowId }));
-      return { ok: false, reason: "awaiting_fire_nepal_id" };
-    }
-
-    // Welcome emails wait for verified account email; release the same pending row later.
-    if (notificationType === "user_welcome" && !isAuthEmailVerified(authUser, params.legacyVerified)) {
-      await markOutbox(admin, rowId, {
-        delivery_status: "pending",
-        provider_message: "awaiting_email_verification",
-        fire_nepal_id: fireNepalId,
-        next_retry_at: nextRetryIso(nextAttempt),
-        attempt_count: nextAttempt,
-      });
-      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_unverified_email", userId, rowId }));
-      return { ok: false, reason: "awaiting_email_verification" };
-    }
-
     const meta = (authUser?.user_metadata ?? {}) as Record<string, unknown>;
     const metaName =
       (typeof meta.name === "string" && meta.name.trim()) ||
@@ -482,9 +541,10 @@ export async function processRegistrationOutboxRow(params: {
     const siteOrigin = getSiteOrigin();
     const idempotencyKey =
       row.idempotency_key || registrationNotificationIdempotencyKey(notificationType, userId);
+    const dispatchStartedAt = Date.now();
 
     if (notificationType === "admin_new_member") {
-      return sendAdminOutbox({
+      const result = await sendAdminOutbox({
         admin,
         rowId,
         userId,
@@ -500,9 +560,23 @@ export async function processRegistrationOutboxRow(params: {
         nextAttempt,
         authUser,
       });
+      if (result.ok && !result.skipped) {
+        console.info(
+          LOG_PREFIX,
+          JSON.stringify({
+            event: "admin_dispatch_latency",
+            userId,
+            rowId,
+            fireNepalId,
+            dispatchLatencyMs: Date.now() - dispatchStartedAt,
+            dispatchedAt: new Date().toISOString(),
+          }),
+        );
+      }
+      return result;
     }
 
-    return sendWelcomeOutbox({
+    const result = await sendWelcomeOutbox({
       admin,
       rowId,
       userId,
@@ -517,6 +591,20 @@ export async function processRegistrationOutboxRow(params: {
       nextAttempt,
       registrationMethod,
     });
+    if (result.ok && !result.skipped) {
+      console.info(
+        LOG_PREFIX,
+        JSON.stringify({
+          event: "welcome_dispatch_latency",
+          userId,
+          rowId,
+          fireNepalId,
+          dispatchLatencyMs: Date.now() - dispatchStartedAt,
+          dispatchedAt: new Date().toISOString(),
+        }),
+      );
+    }
+    return result;
   } catch (e) {
     const raw = e instanceof Error ? e.stack ?? e.message : String(e);
     console.error(
@@ -798,8 +886,8 @@ async function sendWelcomeOutbox(args: {
 }
 
 /**
- * Enqueue + process both independent registration notifications.
- * SOT: first persistence of FIRE Nepal ID (send deferred until ID exists).
+ * Enqueue + process both independent registration notifications immediately.
+ * SOT: first persistence of FIRE Nepal ID. Cron is fallback for failed/interrupted delivery only.
  */
 export async function notifyRegistrationEmails(params: {
   admin: ServiceSb | null | undefined;
@@ -809,11 +897,25 @@ export async function notifyRegistrationEmails(params: {
   registrationMethod?: string;
   legacyVerified?: boolean;
   legacyName?: string;
+  /**
+   * When true, only process existing outbox rows (auth callback / login-safe).
+   * Does not create rows for historical members with existing FIRE Nepal IDs.
+   */
+  processExistingOnly?: boolean;
+  /** Skip the brief ID poll (tests / already-known ID). */
+  skipIdWait?: boolean;
 }): Promise<{
   ok: boolean;
   admin?: { ok: boolean; skipped?: boolean; reason?: string };
   welcome?: { ok: boolean; skipped?: boolean; reason?: string };
   reason?: string;
+  timing?: {
+    fireNepalIdObservedAt: string | null;
+    fireNepalIdWaitMs: number;
+    notifyStartedAt: string;
+    notifyFinishedAt: string;
+    totalMs: number;
+  };
 }> {
   const userId = params.userId.trim();
   if (!userId) return { ok: false, reason: "missing_user_id" };
@@ -822,29 +924,71 @@ export async function notifyRegistrationEmails(params: {
   const email = params.email.trim().toLowerCase();
   if (!email.includes("@")) return { ok: false, reason: "invalid_user_email" };
 
-  console.info(LOG_PREFIX, JSON.stringify({ event: "registration_notify", userId }));
+  const notifyStartedAt = new Date().toISOString();
+  const notifyStartedMs = Date.now();
+  console.info(LOG_PREFIX, JSON.stringify({ event: "registration_notify", userId, processExistingOnly: Boolean(params.processExistingOnly) }));
+
+  let fireNepalId: string | null = null;
+  let fireNepalIdObservedAt: string | null = null;
+  let fireNepalIdWaitMs = 0;
+
+  if (!params.skipIdWait) {
+    const ready = await waitForFireNepalId(params.admin, userId);
+    fireNepalId = ready.fireNepalId;
+    fireNepalIdObservedAt = ready.observedAtIso;
+    fireNepalIdWaitMs = ready.waitedMs;
+  }
 
   const profile = await loadProfileForNotify(params.admin, userId);
+  fireNepalId = fireNepalId ?? profile?.fireNepalId ?? null;
   const method = params.registrationMethod ?? detectRegistrationMethod(params.authUser);
   const shared = {
     admin: params.admin,
     userId,
     email,
-    fireNepalId: profile?.fireNepalId ?? null,
+    fireNepalId,
     registrationMethod: method,
   };
 
-  const adminEnq = await enqueueRegistrationNotification({
-    ...shared,
-    notificationType: "admin_new_member",
-  });
-  const welcomeEnq = await enqueueRegistrationNotification({
-    ...shared,
-    notificationType: "user_welcome",
-  });
+  let adminEnq: { ok: boolean; rowId?: string; skipped?: boolean; reason?: string };
+  let welcomeEnq: { ok: boolean; rowId?: string; skipped?: boolean; reason?: string };
+
+  if (params.processExistingOnly) {
+    const existingAdmin = await params.admin
+      .from("admin_new_user_emails")
+      .select("id, delivery_status")
+      .eq("user_id", userId)
+      .eq("notification_type", "admin_new_member")
+      .maybeSingle();
+    const existingWelcome = await params.admin
+      .from("admin_new_user_emails")
+      .select("id, delivery_status")
+      .eq("user_id", userId)
+      .eq("notification_type", "user_welcome")
+      .maybeSingle();
+
+    if (existingAdmin.error && isOutboxSchemaUnavailable(existingAdmin.error)) {
+      return { ok: false, reason: "outbox_unavailable" };
+    }
+
+    adminEnq = existingAdmin.data?.id
+      ? { ok: true, rowId: existingAdmin.data.id, skipped: existingAdmin.data.delivery_status === "sent", reason: existingAdmin.data.delivery_status === "sent" ? "already_sent" : undefined }
+      : { ok: true, skipped: true, reason: "no_outbox_row" };
+    welcomeEnq = existingWelcome.data?.id
+      ? { ok: true, rowId: existingWelcome.data.id, skipped: existingWelcome.data.delivery_status === "sent", reason: existingWelcome.data.delivery_status === "sent" ? "already_sent" : undefined }
+      : { ok: true, skipped: true, reason: "no_outbox_row" };
+  } else {
+    adminEnq = await enqueueRegistrationNotification({
+      ...shared,
+      notificationType: "admin_new_member",
+    });
+    welcomeEnq = await enqueueRegistrationNotification({
+      ...shared,
+      notificationType: "user_welcome",
+    });
+  }
 
   if (!adminEnq.ok && adminEnq.reason === "outbox_unavailable") {
-    // Migrations lagging: skip durable dual-outbox (do not recurse).
     console.info(LOG_PREFIX, JSON.stringify({ event: "outbox_unavailable", userId }));
     return {
       ok: false,
@@ -876,10 +1020,35 @@ export async function notifyRegistrationEmails(params: {
         })
       : { ok: true, skipped: true, reason: welcomeEnq.reason ?? "already_sent" };
 
+  const notifyFinishedAt = new Date().toISOString();
+  const totalMs = Date.now() - notifyStartedMs;
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "registration_notify_complete",
+      userId,
+      fireNepalId,
+      fireNepalIdObservedAt,
+      fireNepalIdWaitMs,
+      adminReason: adminResult.reason ?? (adminResult.ok ? "sent" : "failed"),
+      welcomeReason: welcomeResult.reason ?? (welcomeResult.ok ? "sent" : "failed"),
+      totalMs,
+      notifyStartedAt,
+      notifyFinishedAt,
+    }),
+  );
+
   return {
     ok: true,
     admin: adminResult,
     welcome: welcomeResult,
+    timing: {
+      fireNepalIdObservedAt,
+      fireNepalIdWaitMs,
+      notifyStartedAt,
+      notifyFinishedAt,
+      totalMs,
+    },
   };
 }
 
@@ -895,16 +1064,22 @@ export async function notifyAdminNewUserRegistration(params: {
   registrationMethod?: string;
   legacyVerified?: boolean;
   legacyName?: string;
+  processExistingOnly?: boolean;
+  skipIdWait?: boolean;
 }): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
   const dual = await notifyRegistrationEmails(params);
   return dual.admin ?? { ok: dual.ok, reason: dual.reason };
 }
 
-export function isEligibleForRegistrationEnqueue(createdAtIso: string | null | undefined, now = Date.now()): boolean {
+/**
+ * Age-based eligibility removed: delivery is gated by first-time signup enqueue +
+ * outbox idempotency (never for ordinary login / already-sent rows).
+ * Kept as a no-op true for valid timestamps so older callers stay compile-safe.
+ */
+export function isEligibleForRegistrationEnqueue(createdAtIso: string | null | undefined, _now = Date.now()): boolean {
   if (!createdAtIso) return false;
   const createdMs = Date.parse(createdAtIso);
-  if (!Number.isFinite(createdMs)) return false;
-  return now - createdMs <= REGISTRATION_ENQUEUE_MAX_AGE_MS;
+  return Number.isFinite(createdMs);
 }
 
 export async function processAdminNewUserOutboxRetries(

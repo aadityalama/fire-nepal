@@ -64,8 +64,8 @@ export async function GET(request: Request) {
     return NextResponse.redirect(new URL("/login?error=auth_exchange", url.origin));
   }
 
-  // After email confirmation, release any pending user_welcome outbox row (idempotent).
-  // Never blocks redirect / registration success.
+  // After email confirmation, immediately release pending outbox rows (welcome + any deferred admin).
+  // processExistingOnly: never create historical emails for ordinary login / existing IDs.
   try {
     const {
       data: { user },
@@ -87,6 +87,7 @@ export async function GET(request: Request) {
             admin: service,
             authUser: user,
             includeWelcome: true,
+            processExistingOnly: true,
           });
         });
       }

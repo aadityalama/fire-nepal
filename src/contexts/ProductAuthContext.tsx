@@ -620,6 +620,16 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             console.error("[auth] user_profiles upsert after verify:", profileRes.error);
           }
         }
+        // Release pending welcome (and any deferred admin) immediately after OTP verify.
+        const notifyOrigin = getPublicSiteOrigin() || (typeof window !== "undefined" ? window.location.origin : "");
+        if (notifyOrigin) {
+          void fetch(`${notifyOrigin}/api/admin-notifications/new-user`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ userId: data.user.id }),
+          }).catch((e) => console.error("[auth] post-verify registration notify:", e));
+        }
         return { ok: true as const };
       } catch (e) {
         return { ok: false as const, error: e instanceof Error ? e.message : "Verification failed." };

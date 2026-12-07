@@ -129,10 +129,13 @@ test("idempotency keys are notification-type specific", () => {
   );
 });
 
-test("enqueue window is 24h (not 15m) and rejects historical accounts", () => {
+test("age-based enqueue window removed; valid created_at is eligible at any age", () => {
   const now = Date.parse("2026-12-07T03:00:00.000Z");
   assert.equal(isEligibleForRegistrationEnqueue("2026-12-07T02:00:00.000Z", now), true);
-  assert.equal(isEligibleForRegistrationEnqueue("2026-12-06T02:00:00.000Z", now), false);
+  assert.equal(isEligibleForRegistrationEnqueue("2026-12-06T02:00:00.000Z", now), true);
+  assert.equal(isEligibleForRegistrationEnqueue("2020-01-01T00:00:00.000Z", now), true);
+  assert.equal(isEligibleForRegistrationEnqueue(null, now), false);
+  assert.equal(isEligibleForRegistrationEnqueue("not-a-date", now), false);
 });
 
 test("new-user admin email includes member fields, community stats, and dual CTAs", () => {
@@ -651,6 +654,170 @@ test("admin send failure does not throw and does not block registration path", a
     else process.env.RESEND_FROM_EMAIL = prevFrom;
     if (prevVercel === undefined) delete process.env.VERCEL_ENV;
     else process.env.VERCEL_ENV = prevVercel;
+  }
+});
+
+test("unverified welcome deferral does not burn attempt_count", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "production";
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      return new Response(JSON.stringify({ id: "email_1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin, rows } = mockOutboxAdmin({ emailConfirmed: false });
+    await sendAdminNewUserEmail({
+      name: "Test User",
+      email: "new@example.com",
+      userId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      registeredAtIso: "2026-08-21T06:00:00.000Z",
+      admin,
+      skipIdWait: true,
+    });
+    assert.equal(rows.get("user_welcome")?.delivery_status, "pending");
+    assert.equal(rows.get("user_welcome")?.attempt_count, 0, "verification wait must not consume attempts");
+    assert.match(String(rows.get("user_welcome")?.provider_message ?? ""), /awaiting_email_verification/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("processExistingOnly never inserts rows for historical members", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
+  process.env.VERCEL_ENV = "production";
+
+  let sendCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      return new Response(JSON.stringify({ id: "x" }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin, inserts } = mockOutboxAdmin({ emailConfirmed: true });
+    const result = await sendAdminNewUserEmail({
+      name: "Test User",
+      email: "new@example.com",
+      userId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      registeredAtIso: "2026-08-21T06:00:00.000Z",
+      admin,
+      processExistingOnly: true,
+      skipIdWait: true,
+    });
+    assert.equal(inserts.length, 0);
+    assert.equal(sendCount, 0);
+    assert.equal(result.reason, "no_outbox_row");
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("immediate dual send reports sub-5s latency once FIRE Nepal ID exists", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    notifyRegistrationEmails,
+  } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "production";
+
+  let sendCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      return new Response(JSON.stringify({ id: `email_${sendCount}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin } = mockOutboxAdmin({ emailConfirmed: true });
+    const started = Date.now();
+    const result = await notifyRegistrationEmails({
+      admin,
+      userId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      email: "new@example.com",
+      skipIdWait: false,
+    });
+    const wallMs = Date.now() - started;
+    assert.equal(result.ok, true);
+    assert.equal(sendCount, 2, "admin + welcome both dispatch immediately when verified");
+    assert.ok(result.timing?.totalMs != null);
+    assert.ok(result.timing.totalMs < 5000, `expected <5s, got ${result.timing.totalMs}ms`);
+    assert.ok(wallMs < 5000, `wall clock expected <5s, got ${wallMs}ms`);
+    assert.ok(result.timing.fireNepalIdObservedAt, "FIRE Nepal ID observation timestamp required");
+    assert.equal(result.admin?.ok, true);
+    assert.equal(result.welcome?.ok, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 

@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import {
   detectRegistrationMethod,
-  isEligibleForRegistrationEnqueue,
   scheduleAdminNotification,
 } from "@/lib/admin-new-user-email/outbox";
 import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
@@ -17,9 +16,9 @@ type Body = { userId?: string };
 const LOG_PREFIX = "[FIRE Nepal registration-notify]";
 
 /**
- * Called after Supabase signUp (and auth callback verification) so emails never block registration.
- * Enqueues independent admin_new_member + user_welcome outbox rows.
- * Delivery waits for FIRE Nepal ID; welcome also waits for verified email.
+ * Called after Supabase signUp (and OTP verification) so emails never block registration.
+ * Persists durable admin_new_member + user_welcome outbox rows, then delivers immediately
+ * once FIRE Nepal ID is committed. Cron is fallback only for failed/interrupted sends.
  */
 export async function POST(req: Request) {
   if (!isSupabaseConfigured()) {
@@ -52,15 +51,6 @@ export async function POST(req: Request) {
   const email = (u.email ?? "").trim().toLowerCase();
   if (!email) {
     return NextResponse.json({ error: "User has no email." }, { status: 400 });
-  }
-
-  // Prevent historical backfill while allowing delayed FIRE Nepal ID within enqueue window.
-  if (!isEligibleForRegistrationEnqueue(u.created_at)) {
-    console.info(
-      LOG_PREFIX,
-      JSON.stringify({ event: "skip_new_user", reason: "user_outside_enqueue_window", userId: u.id }),
-    );
-    return NextResponse.json({ ok: true, skipped: true, reason: "not_recent" });
   }
 
   // Supabase may return an existing user on repeated signUp (empty identities) — do not notify.
@@ -96,9 +86,11 @@ export async function POST(req: Request) {
       userId: u.id,
       hasFireNepalId: Boolean(profileRow?.fire_nepal_id?.trim()),
       emailVerified: Boolean(u.email_confirmed_at),
+      mode: "immediate",
     }),
   );
 
+  // Never block the HTTP response on Resend; deliver in after()/background within 1–5s.
   scheduleAdminNotification(async () => {
     await sendAdminNewUserEmail({
       name,
@@ -112,5 +104,5 @@ export async function POST(req: Request) {
     });
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, mode: "immediate" });
 }

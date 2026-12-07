@@ -6,7 +6,9 @@ export const maxDuration = 60;
 export const runtime = "nodejs";
 
 /**
- * Bounded retry worker for admin new-user registration emails.
+ * Fallback retry worker for registration emails (admin + welcome).
+ * Initial delivery is immediate after FIRE Nepal ID persistence; this cron
+ * only recovers failed / interrupted / deferred outbox rows.
  * Auth: Authorization: Bearer <CRON_SECRET> when CRON_SECRET is set.
  */
 export async function GET(request: Request) {

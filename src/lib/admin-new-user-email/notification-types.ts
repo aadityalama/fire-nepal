@@ -14,5 +14,18 @@ export function registrationNotificationIdempotencyKey(
   return type === "admin_new_member" ? `admin-new-member:${id}` : `user-welcome:${id}`;
 }
 
-/** Max age for first-time enqueue (not historical backfill). Processing may continue afterward. */
-export const REGISTRATION_ENQUEUE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Brief wait for FIRE Nepal ID after auth signup / profile insert.
+ * Target: first delivery within 1–5s once the ID row commits.
+ */
+export const FIRE_NEPAL_ID_READY_TIMEOUT_MS = 4_000;
+export const FIRE_NEPAL_ID_READY_POLL_MS = 200;
+
+/** Cron fallback spacing while waiting for FIRE Nepal ID (not a hard eligibility window). */
+export const AWAITING_FIRE_NEPAL_ID_RETRY_MS = 3_000;
+
+/**
+ * While welcome waits for email verification, park cron far out —
+ * verification callbacks release the same pending row immediately.
+ */
+export const AWAITING_EMAIL_VERIFICATION_RETRY_MS = 6 * 60 * 60 * 1000;

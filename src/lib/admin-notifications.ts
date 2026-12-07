@@ -44,6 +44,10 @@ export type SendAdminNewUserEmailParams = {
   legacyVerified?: boolean;
   /** When true, also enqueue/process the user welcome email (default true). */
   includeWelcome?: boolean;
+  /** Auth callback / login-safe: process existing outbox only (no new historical rows). */
+  processExistingOnly?: boolean;
+  /** Skip brief FIRE Nepal ID poll when the caller already waited. */
+  skipIdWait?: boolean;
 };
 
 export type SendAdminNewUserEmailResult = {
@@ -67,6 +71,8 @@ export async function sendAdminNewUserEmail(params: SendAdminNewUserEmailParams)
       registrationMethod: params.registrationMethod,
       legacyVerified: params.legacyVerified,
       legacyName: params.name,
+      processExistingOnly: params.processExistingOnly,
+      skipIdWait: params.skipIdWait,
     });
   }
 
@@ -78,6 +84,8 @@ export async function sendAdminNewUserEmail(params: SendAdminNewUserEmailParams)
     registrationMethod: params.registrationMethod,
     legacyVerified: params.legacyVerified,
     legacyName: params.name,
+    processExistingOnly: params.processExistingOnly,
+    skipIdWait: params.skipIdWait,
   });
 
   return {
