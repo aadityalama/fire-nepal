@@ -49,3 +49,12 @@ The app degrades gracefully if columns are missing (falls back to base ledger se
 
 Only verified `revenue_events` and the user’s own `membership_requests` are shown.  
 Missing period/discount fields are labeled unavailable — never invented from expiry dates alone.
+
+### Unmatched approved requests
+
+An `membership_requests` row with `status = approved` is **not** treated as Paid cash unless a
+`revenue_events` row links via `membership_request_id` (or legacy `external_ref = membership_request:<id>`).
+
+Unmatched approved rows display **Approved — Payment verification needed**, are excluded from
+lifetime paid / successful payment counts, and never get a PDF receipt. Soft near-duplicate notes
+(same plan/amount within 48h of a ledger row) are informational only — no auto-insert.

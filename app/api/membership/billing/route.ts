@@ -11,7 +11,8 @@ function parseStatus(raw: string | null): BillingPaymentStatus | null {
     raw === "pending" ||
     raw === "failed" ||
     raw === "cancelled" ||
-    raw === "refunded"
+    raw === "refunded" ||
+    raw === "verification_needed"
   ) {
     return raw;
   }

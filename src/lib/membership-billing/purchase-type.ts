@@ -11,7 +11,7 @@ export type PurchaseTypeSeed = {
   paymentDateIso: string;
   planPurchased: MembershipRequestPlan | null;
   amountPaid: number;
-  status: "paid" | "pending" | "failed" | "cancelled" | "refunded";
+  status: "paid" | "pending" | "failed" | "cancelled" | "refunded" | "verification_needed";
 };
 
 /**

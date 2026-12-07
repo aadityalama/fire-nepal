@@ -2,7 +2,14 @@ import type { MembershipPaymentMethod, MembershipRequestPlan } from "@/lib/membe
 import type { FireMembershipTier } from "@/lib/fire-membership";
 import type { MembershipLifecycleStatus } from "@/lib/membership/canonical";
 
-export type BillingPaymentStatus = "paid" | "pending" | "failed" | "cancelled" | "refunded";
+export type BillingPaymentStatus =
+  | "paid"
+  | "pending"
+  | "failed"
+  | "cancelled"
+  | "refunded"
+  /** Approved membership request without a verified revenue_events link — not cash. */
+  | "verification_needed";
 
 export type BillingPurchaseType = "new_subscription" | "renewal" | "upgrade";
 

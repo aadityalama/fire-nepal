@@ -5,6 +5,7 @@ import { deriveCatalogDiscountSnapshot } from "@/lib/membership-billing/catalog-
 import { computeLifetimeTotals } from "@/lib/membership-billing/lifetime-totals";
 import { derivePurchaseTypes } from "@/lib/membership-billing/purchase-type";
 import { resolveReceiptNumber } from "@/lib/membership-billing/receipt-number";
+import { reconcileMembershipRequests } from "@/lib/membership-billing/reconcile-requests";
 import { MEMBERSHIP_STATUS_LABEL, mapRequestStatusToBillingStatus } from "@/lib/membership-billing/status-labels";
 import type {
   BillingHistoryPayment,
@@ -145,9 +146,33 @@ export async function fetchUserBillingHistory(
   const requestRows = (reqRes.data ?? []) as RequestRow[];
 
   const requestById = new Map(requestRows.map((r) => [r.id, r]));
-  const ledgerRequestIds = new Set(
-    revenueRows.map((r) => r.membership_request_id).filter((id): id is string => Boolean(id)),
+  const reconciliation = reconcileMembershipRequests(
+    requestRows.map((r) => ({
+      id: r.id,
+      created_at: r.created_at,
+      reviewed_at: r.reviewed_at,
+      plan_type: r.plan_type,
+      amount_npr: Number(r.amount_npr) || 0,
+      reference: r.reference,
+      status: r.status,
+    })),
+    revenueRows.map((r) => ({
+      id: r.id,
+      created_at: r.created_at,
+      plan_type: parsePlan(r.plan_type),
+      amount_npr: Number(r.amount_npr) || 0,
+      membership_request_id: r.membership_request_id,
+      external_ref: r.external_ref,
+    })),
   );
+
+  /** Request ids with a verified ledger link (FK or legacy external_ref). */
+  const ledgerRequestIds = new Set<string>();
+  for (const r of revenueRows) {
+    if (r.membership_request_id) ledgerRequestIds.add(r.membership_request_id);
+    const m = /^membership_request:(.+)$/.exec(r.external_ref?.trim() ?? "");
+    if (m?.[1]) ledgerRequestIds.add(m[1]);
+  }
 
   const payments: BillingHistoryPayment[] = [];
 
@@ -207,9 +232,11 @@ export async function fetchUserBillingHistory(
     // Prefer verified ledger for approved requests that were recorded.
     if (r.status === "approved" && ledgerRequestIds.has(r.id)) continue;
 
-    const status = mapRequestStatusToBillingStatus(r.status);
+    const hasVerifiedLedgerLink = ledgerRequestIds.has(r.id);
+    const status = mapRequestStatusToBillingStatus(r.status, hasVerifiedLedgerLink);
     const amount = Number(r.amount_npr) || 0;
     const catalog = deriveCatalogDiscountSnapshot(r.plan_type, amount);
+    const recon = reconciliation.get(r.id);
 
     payments.push({
       id: `req:${r.id}`,
@@ -217,7 +244,7 @@ export async function fetchUserBillingHistory(
       source: "membership_request",
       transactionId: r.id,
       receiptNumber: null,
-      paymentDateIso: r.created_at,
+      paymentDateIso: r.reviewed_at || r.created_at,
       planPurchased: r.plan_type,
       subscriptionDurationLabel: ANNUAL_DURATION,
       periodStartIso: null,
@@ -232,10 +259,7 @@ export async function fetchUserBillingHistory(
       status,
       purchaseType: null,
       receiptAvailable: false,
-      historicalEvidenceNote:
-        r.status === "approved"
-          ? "This approved request has no matching verified revenue ledger row yet."
-          : null,
+      historicalEvidenceNote: recon?.note ?? null,
     });
   }
 
@@ -316,7 +340,7 @@ export async function fetchUserBillingHistory(
     filters: {
       years,
       plans: ["premium", "elite"],
-      statuses: ["paid", "pending", "failed", "cancelled", "refunded"],
+      statuses: ["paid", "pending", "failed", "cancelled", "refunded", "verification_needed"],
     },
     sourceOfTruth: {
       membership: "public.user_profiles",

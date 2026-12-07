@@ -10,6 +10,8 @@ import { deriveReceiptNumber, resolveReceiptNumber } from "../src/lib/membership
 import { derivePurchaseTypes } from "../src/lib/membership-billing/purchase-type.ts";
 import { computeLifetimeTotals } from "../src/lib/membership-billing/lifetime-totals.ts";
 import { deriveCatalogDiscountSnapshot } from "../src/lib/membership-billing/catalog-pricing.ts";
+import { reconcileMembershipRequests } from "../src/lib/membership-billing/reconcile-requests.ts";
+import { mapRequestStatusToBillingStatus } from "../src/lib/membership-billing/status-labels.ts";
 import { MEMBERSHIP_PLAN_PRICE_NPR } from "../src/lib/membership-payment.ts";
 
 function read(path) {
@@ -93,4 +95,66 @@ test("migration is additive only (no drop table / truncate)", () => {
   assert.doesNotMatch(sql, /delete from/i);
   assert.match(sql, /add column if not exists/);
   assert.match(sql, /revenue_events_select_own/);
+});
+
+test("unmatched approved requests are verification_needed, not Paid", () => {
+  assert.equal(mapRequestStatusToBillingStatus("approved", false), "verification_needed");
+  assert.equal(mapRequestStatusToBillingStatus("approved", true), "paid");
+  assert.equal(mapRequestStatusToBillingStatus("pending"), "pending");
+  assert.equal(mapRequestStatusToBillingStatus("rejected"), "failed");
+});
+
+test("reconciliation: June 7 ledger + June 8 unmatched approved → verification needed + possible duplicate", () => {
+  const recon = reconcileMembershipRequests(
+    [
+      {
+        id: "req-june8",
+        created_at: "2026-06-08T10:00:00.000Z",
+        reviewed_at: "2026-06-08T12:00:00.000Z",
+        plan_type: "elite",
+        amount_npr: 800,
+        reference: null,
+        status: "approved",
+      },
+    ],
+    [
+      {
+        id: "ledger-june7",
+        created_at: "2026-06-07T10:00:00.000Z",
+        plan_type: "elite",
+        amount_npr: 800,
+        membership_request_id: null,
+        external_ref: "admin_renew:x:2026-06-07",
+      },
+    ],
+  );
+  const info = recon.get("req-june8");
+  assert.equal(info?.unmatchedApproved, true);
+  assert.equal(info?.possibleDuplicateOfLedgerId, "ledger-june7");
+  assert.match(info?.note ?? "", /Payment verification needed/i);
+});
+
+test("verification_needed amounts are excluded from lifetime paid", () => {
+  const totals = computeLifetimeTotals([
+    { amountPaid: 800, currency: "NPR", status: "paid", paymentDateIso: "2026-06-07T00:00:00Z" },
+    {
+      amountPaid: 800,
+      currency: "NPR",
+      status: "verification_needed",
+      paymentDateIso: "2026-06-08T00:00:00Z",
+    },
+  ]);
+  assert.equal(totals.lifetimePaidNpr, 800);
+  assert.equal(totals.totalSuccessfulPayments, 1);
+});
+
+test("UI uses expandable cards and compact mobile nav", () => {
+  const page = read("src/components/dashboard/SubscriptionBillingPage.tsx");
+  const shell = read("src/components/dashboard/FireDashboardShell.tsx");
+  assert.match(page, /ExpandablePaymentCard/);
+  assert.match(page, /aria-expanded/);
+  assert.match(page, /monthKey/);
+  assert.match(shell, /MOBILE_NAV/);
+  assert.match(shell, /safe-area-inset-bottom/);
+  assert.match(shell, /label: "Billing"/);
 });
