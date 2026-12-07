@@ -352,7 +352,13 @@ export function SubscriptionBillingPage() {
   }, [user, year, plan, status]);
 
   useEffect(() => {
-    void load();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void load();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
 
   const onDownload = useCallback(async (payment: BillingHistoryPayment) => {
