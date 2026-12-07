@@ -992,6 +992,7 @@ export type Database = {
           fire_nepal_id: string | null;
           registration_method: string | null;
           updated_at: string;
+          notification_type: "admin_new_member" | "user_welcome";
         };
         Insert: {
           id?: string;
@@ -1011,6 +1012,7 @@ export type Database = {
           fire_nepal_id?: string | null;
           registration_method?: string | null;
           updated_at?: string;
+          notification_type?: "admin_new_member" | "user_welcome";
         };
         Update: {
           user_id?: string;
@@ -1029,6 +1031,7 @@ export type Database = {
           fire_nepal_id?: string | null;
           registration_method?: string | null;
           updated_at?: string;
+          notification_type?: "admin_new_member" | "user_welcome";
         };
         Relationships: [];
       };

@@ -1,7 +1,8 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
 import {
   __resetAdminNewUserEmailDedupeForTests,
   notifyAdminNewUserRegistration,
+  notifyRegistrationEmails,
   scheduleAdminNotification,
 } from "@/lib/admin-new-user-email/outbox";
 import { isResendApiKeyConfigured, resolveResendFromAddress, sendEmailViaResend } from "@/lib/resend-api";
@@ -11,7 +12,11 @@ const LOG_PREFIX = "[FIRE Nepal admin-notify]";
 
 type ServiceSb = SupabaseClient<Database>;
 
-export { scheduleAdminNotification, __resetAdminNewUserEmailDedupeForTests };
+export {
+  scheduleAdminNotification,
+  __resetAdminNewUserEmailDedupeForTests,
+  notifyRegistrationEmails,
+};
 
 /** Server-only: never log, return in API JSON, or ship to the client. */
 function readAdminNotificationEmail(): string | null {
@@ -20,7 +25,6 @@ function readAdminNotificationEmail(): string | null {
   return v;
 }
 
-/** Strip email-like substrings so provider error bodies cannot leak the admin inbox. */
 function redactEmailLikeSubstrings(s: string): string {
   return s.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted]");
 }
@@ -34,26 +38,39 @@ export type SendAdminNewUserEmailParams = {
   email: string;
   userId: string;
   registeredAtIso: string;
-  /** When provided, uses DB outbox for durable idempotency across instances. */
   admin?: ServiceSb | null;
-  /** Optional auth user for verification / registration method. */
-  authUser?: import("@supabase/supabase-js").User | null;
+  authUser?: User | null;
   registrationMethod?: string;
   legacyVerified?: boolean;
+  /** When true, also enqueue/process the user welcome email (default true). */
+  includeWelcome?: boolean;
 };
 
 export type SendAdminNewUserEmailResult = {
   ok: boolean;
   skipped?: boolean;
   reason?: string;
+  welcome?: { ok: boolean; skipped?: boolean; reason?: string };
 };
 
 /**
- * Sends / enqueues the admin new-user registration email via the durable outbox.
- * Idempotent per userId. Never throws — failures are logged so signup can succeed independently.
+ * Enqueues admin (+ welcome by default) registration notifications.
+ * Idempotent per notification type. Never throws.
  */
 export async function sendAdminNewUserEmail(params: SendAdminNewUserEmailParams): Promise<SendAdminNewUserEmailResult> {
-  return notifyAdminNewUserRegistration({
+  if (params.includeWelcome === false) {
+    return notifyAdminNewUserRegistration({
+      admin: params.admin,
+      userId: params.userId,
+      email: params.email,
+      authUser: params.authUser,
+      registrationMethod: params.registrationMethod,
+      legacyVerified: params.legacyVerified,
+      legacyName: params.name,
+    });
+  }
+
+  const dual = await notifyRegistrationEmails({
     admin: params.admin,
     userId: params.userId,
     email: params.email,
@@ -62,6 +79,13 @@ export async function sendAdminNewUserEmail(params: SendAdminNewUserEmailParams)
     legacyVerified: params.legacyVerified,
     legacyName: params.name,
   });
+
+  return {
+    ok: dual.admin?.ok ?? dual.ok,
+    skipped: dual.admin?.skipped,
+    reason: dual.admin?.reason ?? dual.reason,
+    welcome: dual.welcome,
+  };
 }
 
 export async function sendAdminMembershipRequestEmail(params: {
@@ -84,7 +108,6 @@ export async function sendAdminMembershipRequestEmail(params: {
     return;
   }
 
-  // Membership-request alerts also stay production-only for the real admin inbox.
   const vercelEnv = process.env.VERCEL_ENV?.trim().toLowerCase();
   if (vercelEnv && vercelEnv !== "production") {
     console.info(

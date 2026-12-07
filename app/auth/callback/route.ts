@@ -2,12 +2,14 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { Database } from "@/types/supabase-database";
+import { scheduleAdminNotification, sendAdminNewUserEmail } from "@/lib/admin-notifications";
 import { sanitizeInternalNextPath } from "@/lib/auth-redirect";
 import {
   evaluateAuthCookieWrite,
   isSupabaseAuthTokenCookieName,
   shouldClearAuthCookiesOnWriteRefusal,
 } from "@/lib/supabase/auth-cookie-recovery";
+import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
 export async function GET(request: Request) {
@@ -60,6 +62,38 @@ export async function GET(request: Request) {
   const { error } = await supabase.auth.exchangeCodeForSession(code);
   if (error) {
     return NextResponse.redirect(new URL("/login?error=auth_exchange", url.origin));
+  }
+
+  // After email confirmation, release any pending user_welcome outbox row (idempotent).
+  // Never blocks redirect / registration success.
+  try {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user?.id && user.email && user.email_confirmed_at) {
+      const service = createSupabaseServiceRoleClient();
+      if (service) {
+        const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+        const name =
+          (typeof meta.name === "string" && meta.name.trim()) ||
+          (typeof meta.full_name === "string" && meta.full_name.trim()) ||
+          "";
+        scheduleAdminNotification(async () => {
+          await sendAdminNewUserEmail({
+            name,
+            email: user.email!,
+            userId: user.id,
+            registeredAtIso: user.created_at ?? new Date().toISOString(),
+            admin: service,
+            authUser: user,
+            includeWelcome: true,
+          });
+        });
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("[auth] callback registration notify skipped:", msg.slice(0, 300));
   }
 
   const safeNext = sanitizeInternalNextPath(next, "/hub");

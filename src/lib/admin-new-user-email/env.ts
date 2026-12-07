@@ -1,10 +1,16 @@
 /**
- * Environment isolation for admin new-user registration emails.
- * Production sends to ADMIN_NOTIFICATION_EMAIL.
- * Preview / staging / development never use the production admin inbox.
+ * Environment isolation for registration notification emails.
+ * Production: admin → ADMIN_NOTIFICATION_EMAIL; welcome → verified member email.
+ * Preview / staging / development never send real production traffic by default.
  */
 
 export type AdminNotificationDeliveryMode =
+  | { mode: "production"; to: string }
+  | { mode: "test"; to: string }
+  | { mode: "mock"; reason: string }
+  | { mode: "skip"; reason: string };
+
+export type WelcomeNotificationDeliveryMode =
   | { mode: "production"; to: string }
   | { mode: "test"; to: string }
   | { mode: "mock"; reason: string }
@@ -16,11 +22,10 @@ function readEmailEnv(name: string): string | null {
   return v;
 }
 
-/** True only for Vercel Production (or non-Vercel NODE_ENV=production without preview). */
+/** True only for Vercel Production (or non-Vercel forced production). */
 export function isAdminNotificationProductionEnv(): boolean {
   const vercelEnv = process.env.VERCEL_ENV?.trim().toLowerCase();
   if (vercelEnv) return vercelEnv === "production";
-  // Local / non-Vercel: never treat as production delivery unless explicitly forced.
   return process.env.ADMIN_NOTIFICATION_FORCE_PRODUCTION === "1" && process.env.NODE_ENV === "production";
 }
 
@@ -36,14 +41,28 @@ export function resolveAdminNotificationDelivery(): AdminNotificationDeliveryMod
   }
 
   const testTo = readEmailEnv("ADMIN_NOTIFICATION_TEST_EMAIL");
-  if (testTo) {
-    return { mode: "test", to: testTo };
+  if (testTo) return { mode: "test", to: testTo };
+
+  const vercelEnv = process.env.VERCEL_ENV?.trim() || "local";
+  return { mode: "mock", reason: `non_production_env:${vercelEnv}` };
+}
+
+/**
+ * Welcome emails go to the member's verified account email in production.
+ * Preview/staging use mock transport or a dedicated test inbox.
+ */
+export function resolveWelcomeNotificationDelivery(memberEmail: string): WelcomeNotificationDeliveryMode {
+  const normalized = memberEmail.trim().toLowerCase();
+  if (!normalized.includes("@")) return { mode: "skip", reason: "invalid_member_email" };
+
+  if (isAdminNotificationProductionEnv()) {
+    return { mode: "production", to: normalized };
   }
 
-  // Preview / staging / local without a dedicated test inbox: mock transport (no Resend call).
+  const testTo =
+    readEmailEnv("USER_WELCOME_TEST_EMAIL") || readEmailEnv("ADMIN_NOTIFICATION_TEST_EMAIL");
+  if (testTo) return { mode: "test", to: testTo };
+
   const vercelEnv = process.env.VERCEL_ENV?.trim() || "local";
-  return {
-    mode: "mock",
-    reason: `non_production_env:${vercelEnv}`,
-  };
+  return { mode: "mock", reason: `non_production_env:${vercelEnv}` };
 }

@@ -9,23 +9,41 @@ import {
   formatRegistrationTimeWithTz,
   resolveAdminNewUserLogoUrl,
 } from "@/lib/admin-new-user-email/email-templates";
-import { resolveAdminNotificationDelivery } from "@/lib/admin-new-user-email/env";
+import {
+  resolveAdminNotificationDelivery,
+  resolveWelcomeNotificationDelivery,
+} from "@/lib/admin-new-user-email/env";
+import {
+  REGISTRATION_ENQUEUE_MAX_AGE_MS,
+  registrationNotificationIdempotencyKey,
+  type RegistrationNotificationType,
+} from "@/lib/admin-new-user-email/notification-types";
+import {
+  buildUserWelcomeEmail,
+  buildWelcomeFeatureCatalog,
+  resolveWelcomeLogoUrl,
+  welcomeAppUrl,
+  WELCOME_EMAIL_ROUTES,
+} from "@/lib/admin-new-user-email/welcome-email-templates";
 import { getSiteOrigin } from "@/lib/brand/site-seo";
-import { planTypeLabel, type PlanType } from "@/lib/membership-profile-status";
+import { MEMBERSHIP_UI_BUCKET_LABEL, membershipUiBucket, planTypeLabel, type PlanType } from "@/lib/membership-profile-status";
 import { deriveCanonicalMembership, parseMembershipPlan } from "@/lib/membership/canonical";
 import { isResendApiKeyConfigured, resolveResendFromAddress, sendEmailViaResend } from "@/lib/resend-api";
 import type { Database } from "@/types/supabase-database";
 
-const LOG_PREFIX = "[FIRE Nepal admin-notify]";
+const LOG_PREFIX = "[FIRE Nepal registration-notify]";
 const MAX_ATTEMPTS_DEFAULT = 5;
 const RETRY_BASE_MS = 60_000;
 
 type ServiceSb = SupabaseClient<Database>;
-
 type OutboxRow = Database["public"]["Tables"]["admin_new_user_emails"]["Row"];
 
-/** Process-local guards (cross-instance durability comes from the DB unique user_id index). */
-const inflightUserIds = new Set<string>();
+/** Process-local guards keyed by notification type + user id. */
+const inflightKeys = new Set<string>();
+
+function inflightKey(type: RegistrationNotificationType, userId: string): string {
+  return `${type}:${userId}`;
+}
 
 function redactEmailLikeSubstrings(s: string): string {
   return s.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted]");
@@ -52,32 +70,29 @@ function isMissingRelation(err: { code?: string; message?: string } | null | und
 function isOutboxSchemaUnavailable(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
   if (isMissingRelation(err)) return true;
-  if (err.code === "42703") return true; // undefined column (pre-outbox migration)
+  if (err.code === "42703") return true;
   const msg = (err.message ?? "").toLowerCase();
   return (
     msg.includes("idempotency_key") ||
     msg.includes("attempt_count") ||
     msg.includes("next_retry_at") ||
+    msg.includes("notification_type") ||
     msg.includes("delivery_status") ||
     (msg.includes("column") && msg.includes("does not exist"))
   );
 }
 
+/** @deprecated Prefer registrationNotificationIdempotencyKey("admin_new_member", userId). */
 export function adminNewUserIdempotencyKey(userId: string): string {
-  return `admin-new-user:${userId.trim()}`;
+  return registrationNotificationIdempotencyKey("admin_new_member", userId);
 }
 
-/**
- * Runs work after the response is sent (Next.js `after`). Falls back to fire-and-forget
- * if `after` is unavailable. Never throws to the caller.
- */
 export function scheduleAdminNotification(work: () => Promise<void>): void {
   const run = () =>
     work().catch((e) => {
       const raw = e instanceof Error ? e.stack ?? e.message : String(e);
       console.error(LOG_PREFIX, "background task failed:", safeLogDetail(raw, 800));
     });
-
   try {
     after(run);
   } catch {
@@ -109,15 +124,20 @@ export function emailVerificationLabel(user: User | null | undefined, legacyVeri
   return user.email_confirmed_at ? "Verified" : "Pending verification";
 }
 
-async function loadProfileForNotify(
-  admin: ServiceSb,
-  userId: string,
-): Promise<{
+export function isAuthEmailVerified(user: User | null | undefined, legacyVerified?: boolean): boolean {
+  if (typeof legacyVerified === "boolean") return legacyVerified;
+  return Boolean(user?.email_confirmed_at);
+}
+
+type ProfileNotifySnapshot = {
   fullName: string;
   fireNepalId: string | null;
   planLabel: string;
+  statusLabel: string;
   createdAt: string | null;
-} | null> {
+};
+
+async function loadProfileForNotify(admin: ServiceSb, userId: string): Promise<ProfileNotifySnapshot | null> {
   const selectFull =
     "id, full_name, display_name, fire_nepal_id, created_at, membership_plan, membership_start, membership_expiry, membership_suspended_at, membership_archived_at";
   const selectBase =
@@ -132,17 +152,12 @@ async function loadProfileForNotify(
     if (base.error) {
       console.error(
         LOG_PREFIX,
-        JSON.stringify({
-          event: "profile_lookup_failed",
-          userId,
-          message: safeLogDetail(base.error.message, 400),
-        }),
+        JSON.stringify({ event: "profile_lookup_failed", userId, message: safeLogDetail(base.error.message, 400) }),
       );
       return null;
     }
     row = (base.data as Record<string, unknown> | null) ?? null;
   }
-
   if (!row) return null;
 
   const fullName =
@@ -152,7 +167,6 @@ async function loadProfileForNotify(
   const fireNepalId =
     typeof row.fire_nepal_id === "string" && row.fire_nepal_id.trim() ? row.fire_nepal_id.trim() : null;
   const createdAt = typeof row.created_at === "string" ? row.created_at : null;
-
   const planRaw = parseMembershipPlan(row.membership_plan) ?? "free";
   const canonical = deriveCanonicalMembership(
     {
@@ -165,10 +179,20 @@ async function loadProfileForNotify(
     },
     userId,
   );
-  // Display current membership plan; for brand-new signups this is Free.
-  const planLabel = planTypeLabel(canonical.plan as PlanType);
+  const bucket = membershipUiBucket({
+    planType: canonical.plan as PlanType,
+    expiresAtIso: canonical.membershipExpiry,
+    suspendedAtIso: canonical.suspendedAt,
+    archivedAtIso: canonical.archivedAt,
+  });
 
-  return { fullName, fireNepalId, planLabel, createdAt };
+  return {
+    fullName,
+    fireNepalId,
+    planLabel: planTypeLabel(canonical.plan as PlanType),
+    statusLabel: MEMBERSHIP_UI_BUCKET_LABEL[bucket],
+    createdAt,
+  };
 }
 
 function nextRetryIso(attemptCount: number): string {
@@ -176,40 +200,82 @@ function nextRetryIso(attemptCount: number): string {
   return new Date(Date.now() + delay).toISOString();
 }
 
-/**
- * Inserts a pending outbox row (idempotent per user_id). Returns the row id when claimed/created.
- * Never throws.
- */
-export async function enqueueAdminNewUserNotification(params: {
+async function markOutbox(
+  admin: ServiceSb,
+  rowId: string,
+  patch: {
+    delivery_status: OutboxRow["delivery_status"];
+    subject?: string | null;
+    provider_message?: string | null;
+    resend_id?: string | null;
+    fire_nepal_id?: string | null;
+    registration_method?: string | null;
+    next_retry_at?: string | null;
+    attempt_count?: number;
+  },
+): Promise<void> {
+  const { error } = await admin
+    .from("admin_new_user_emails")
+    .update({ ...patch, updated_at: new Date().toISOString(), sent_at: new Date().toISOString() })
+    .eq("id", rowId);
+  if (error) {
+    console.error(
+      LOG_PREFIX,
+      JSON.stringify({ event: "outbox_update_failed", rowId, message: safeLogDetail(error.message, 400) }),
+    );
+  }
+}
+
+export async function enqueueRegistrationNotification(params: {
   admin: ServiceSb;
   userId: string;
   email: string;
+  notificationType: RegistrationNotificationType;
   fireNepalId: string | null;
   registrationMethod: string;
 }): Promise<{ ok: boolean; rowId?: string; skipped?: boolean; reason?: string }> {
   const userId = params.userId.trim();
   const email = params.email.trim().toLowerCase();
-  const idempotencyKey = adminNewUserIdempotencyKey(userId);
+  const idempotencyKey = registrationNotificationIdempotencyKey(params.notificationType, userId);
 
   try {
     const existing = await params.admin
       .from("admin_new_user_emails")
-      .select("id, delivery_status, attempt_count, max_attempts")
+      .select("id, delivery_status, attempt_count, max_attempts, notification_type")
       .eq("user_id", userId)
+      .eq("notification_type", params.notificationType)
       .maybeSingle();
 
     if (existing.error) {
-      if (isOutboxSchemaUnavailable(existing.error)) {
+      // Pre-notification_type schema: fall back to user_id-only lookup for admin rows.
+      if (isOutboxSchemaUnavailable(existing.error) && params.notificationType === "admin_new_member") {
+        const legacy = await params.admin
+          .from("admin_new_user_emails")
+          .select("id, delivery_status")
+          .eq("user_id", userId)
+          .maybeSingle();
+        if (legacy.error && isOutboxSchemaUnavailable(legacy.error)) {
+          return { ok: false, reason: "outbox_unavailable" };
+        }
+        if (legacy.data?.id) {
+          if (legacy.data.delivery_status === "sent") {
+            return { ok: true, skipped: true, reason: "already_sent", rowId: legacy.data.id };
+          }
+          return { ok: true, rowId: legacy.data.id };
+        }
+      } else if (isOutboxSchemaUnavailable(existing.error)) {
         return { ok: false, reason: "outbox_unavailable" };
+      } else {
+        console.error(
+          LOG_PREFIX,
+          JSON.stringify({
+            event: "outbox_lookup_failed",
+            userId,
+            type: params.notificationType,
+            message: safeLogDetail(existing.error.message, 400),
+          }),
+        );
       }
-      console.error(
-        LOG_PREFIX,
-        JSON.stringify({
-          event: "outbox_lookup_failed",
-          userId,
-          message: safeLogDetail(existing.error.message, 400),
-        }),
-      );
     }
 
     if (existing.data?.id) {
@@ -235,6 +301,7 @@ export async function enqueueAdminNewUserNotification(params: {
       next_retry_at: new Date().toISOString(),
       fire_nepal_id: params.fireNepalId,
       registration_method: params.registrationMethod,
+      notification_type: params.notificationType,
     };
 
     const { data, error } = await params.admin
@@ -244,7 +311,15 @@ export async function enqueueAdminNewUserNotification(params: {
       .maybeSingle();
 
     if (!error && data?.id) {
-      console.info(LOG_PREFIX, JSON.stringify({ event: "outbox_enqueued", userId, rowId: data.id }));
+      console.info(
+        LOG_PREFIX,
+        JSON.stringify({
+          event: "outbox_enqueued",
+          userId,
+          type: params.notificationType,
+          rowId: data.id,
+        }),
+      );
       return { ok: true, rowId: data.id };
     }
 
@@ -253,6 +328,7 @@ export async function enqueueAdminNewUserNotification(params: {
         .from("admin_new_user_emails")
         .select("id, delivery_status")
         .eq("user_id", userId)
+        .eq("notification_type", params.notificationType)
         .maybeSingle();
       if (again.data?.delivery_status === "sent") {
         return { ok: true, skipped: true, reason: "already_sent", rowId: again.data.id };
@@ -270,6 +346,7 @@ export async function enqueueAdminNewUserNotification(params: {
         JSON.stringify({
           event: "outbox_enqueue_failed",
           userId,
+          type: params.notificationType,
           message: safeLogDetail(error.message, 400),
         }),
       );
@@ -281,73 +358,49 @@ export async function enqueueAdminNewUserNotification(params: {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(
       LOG_PREFIX,
-      JSON.stringify({ event: "outbox_enqueue_exception", userId, message: safeLogDetail(msg, 400) }),
+      JSON.stringify({
+        event: "outbox_enqueue_exception",
+        userId,
+        type: params.notificationType,
+        message: safeLogDetail(msg, 400),
+      }),
     );
     return { ok: false, reason: "exception" };
   }
 }
 
-async function markOutbox(
-  admin: ServiceSb,
-  rowId: string,
-  patch: {
-    delivery_status: OutboxRow["delivery_status"];
-    subject?: string | null;
-    provider_message?: string | null;
-    resend_id?: string | null;
-    fire_nepal_id?: string | null;
-    registration_method?: string | null;
-    next_retry_at?: string | null;
-    attempt_count?: number;
-  },
-): Promise<void> {
-  const { error } = await admin
-    .from("admin_new_user_emails")
-    .update({ ...patch, updated_at: new Date().toISOString(), sent_at: new Date().toISOString() })
-    .eq("id", rowId);
-  if (error) {
-    console.error(
-      LOG_PREFIX,
-      JSON.stringify({
-        event: "outbox_update_failed",
-        rowId,
-        message: safeLogDetail(error.message, 400),
-      }),
-    );
-  }
+/** @deprecated Prefer enqueueRegistrationNotification with admin_new_member. */
+export async function enqueueAdminNewUserNotification(params: {
+  admin: ServiceSb;
+  userId: string;
+  email: string;
+  fireNepalId: string | null;
+  registrationMethod: string;
+}): Promise<{ ok: boolean; rowId?: string; skipped?: boolean; reason?: string }> {
+  return enqueueRegistrationNotification({ ...params, notificationType: "admin_new_member" });
 }
 
-/**
- * Processes one outbox row: loads trusted profile data, builds email, sends via Resend (or mock).
- * Idempotent; never throws.
- */
-export async function processAdminNewUserOutboxRow(params: {
+export async function processRegistrationOutboxRow(params: {
   admin: ServiceSb;
   rowId: string;
-  /** Optional auth user already loaded by the caller. */
   authUser?: User | null;
   legacyVerified?: boolean;
   legacyName?: string;
 }): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
   const { admin, rowId } = params;
-
   const { data: row, error } = await admin.from("admin_new_user_emails").select("*").eq("id", rowId).maybeSingle();
-  if (error || !row) {
-    return { ok: false, reason: "row_not_found" };
-  }
+  if (error || !row) return { ok: false, reason: "row_not_found" };
 
-  if (row.delivery_status === "sent") {
-    return { ok: true, skipped: true, reason: "already_sent" };
-  }
-  if (row.delivery_status === "skipped") {
-    return { ok: true, skipped: true, reason: "already_skipped" };
-  }
+  const notificationType: RegistrationNotificationType =
+    row.notification_type === "user_welcome" ? "user_welcome" : "admin_new_member";
+
+  if (row.delivery_status === "sent") return { ok: true, skipped: true, reason: "already_sent" };
+  if (row.delivery_status === "skipped") return { ok: true, skipped: true, reason: "already_skipped" };
 
   const userId = row.user_id;
-  if (inflightUserIds.has(userId)) {
-    return { ok: true, skipped: true, reason: "inflight" };
-  }
-  inflightUserIds.add(userId);
+  const key = inflightKey(notificationType, userId);
+  if (inflightKeys.has(key)) return { ok: true, skipped: true, reason: "inflight" };
+  inflightKeys.add(key);
 
   try {
     if (row.attempt_count >= row.max_attempts) {
@@ -359,7 +412,6 @@ export async function processAdminNewUserOutboxRow(params: {
       return { ok: false, reason: "max_attempts" };
     }
 
-    // Claim attempt (optimistic concurrency via attempt_count match).
     const nextAttempt = row.attempt_count + 1;
     const claim = await admin
       .from("admin_new_user_emails")
@@ -391,7 +443,7 @@ export async function processAdminNewUserOutboxRow(params: {
     const profile = await loadProfileForNotify(admin, userId);
     const fireNepalId = profile?.fireNepalId ?? row.fire_nepal_id ?? null;
 
-    // Wait until FIRE Nepal ID is persisted before treating as a successful registration notify.
+    // SOT gate: both notifications wait for FIRE Nepal ID persistence.
     if (!fireNepalId) {
       await markOutbox(admin, rowId, {
         delivery_status: "pending",
@@ -399,19 +451,21 @@ export async function processAdminNewUserOutboxRow(params: {
         next_retry_at: nextRetryIso(nextAttempt),
         attempt_count: nextAttempt,
       });
-      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_missing_fire_nepal_id", userId, rowId }));
+      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_missing_fire_nepal_id", userId, type: notificationType, rowId }));
       return { ok: false, reason: "awaiting_fire_nepal_id" };
     }
 
-    const delivery = resolveAdminNotificationDelivery();
-    if (delivery.mode === "skip") {
+    // Welcome emails wait for verified account email; release the same pending row later.
+    if (notificationType === "user_welcome" && !isAuthEmailVerified(authUser, params.legacyVerified)) {
       await markOutbox(admin, rowId, {
-        delivery_status: "skipped",
-        provider_message: delivery.reason,
+        delivery_status: "pending",
+        provider_message: "awaiting_email_verification",
         fire_nepal_id: fireNepalId,
-        next_retry_at: null,
+        next_retry_at: nextRetryIso(nextAttempt),
+        attempt_count: nextAttempt,
       });
-      return { ok: true, skipped: true, reason: delivery.reason };
+      console.info(LOG_PREFIX, JSON.stringify({ event: "defer_unverified_email", userId, rowId }));
+      return { ok: false, reason: "awaiting_email_verification" };
     }
 
     const meta = (authUser?.user_metadata ?? {}) as Record<string, unknown>;
@@ -420,127 +474,54 @@ export async function processAdminNewUserOutboxRow(params: {
       (typeof meta.full_name === "string" && meta.full_name.trim()) ||
       "";
     const fullName = profile?.fullName || params.legacyName?.trim() || metaName || "";
-    const email = (authUser?.email ?? row.email).trim().toLowerCase();
+    const memberEmail = (authUser?.email ?? row.email).trim().toLowerCase();
     const registeredAtIso = authUser?.created_at ?? profile?.createdAt ?? new Date().toISOString();
-    const registrationMethod =
-      row.registration_method?.trim() || detectRegistrationMethod(authUser);
-    const verification = emailVerificationLabel(authUser, params.legacyVerified);
+    const registrationMethod = row.registration_method?.trim() || detectRegistrationMethod(authUser);
     const planLabel = profile?.planLabel ?? "Free";
-
+    const statusLabel = profile?.statusLabel ?? "Free";
     const siteOrigin = getSiteOrigin();
-    const communityStats = await fetchCommunityGrowthStats(admin);
-    const testDelivery = delivery.mode === "test" || delivery.mode === "mock";
-    const tpl = buildAdminNewUserEmail({
-      fullName,
-      fireNepalId,
-      email,
-      membershipPlanLabel: planLabel,
-      registrationDate: formatRegistrationDate(registeredAtIso),
-      registrationTimeWithTz: formatRegistrationTimeWithTz(registeredAtIso),
-      emailVerificationStatus: verification,
-      registrationMethod,
-      memberDetailsUrl: adminMemberDetailsUrl(userId, siteOrigin),
-      adminDashboardUrl: adminPanelUrl(siteOrigin),
-      logoUrl: resolveAdminNewUserLogoUrl(siteOrigin),
-      communityStats,
-      testDelivery,
-    });
+    const idempotencyKey =
+      row.idempotency_key || registrationNotificationIdempotencyKey(notificationType, userId);
 
-    const idempotencyKey = row.idempotency_key || adminNewUserIdempotencyKey(userId);
-
-    if (delivery.mode === "mock") {
-      await markOutbox(admin, rowId, {
-        delivery_status: "sent",
-        subject: tpl.subject,
-        provider_message: `mock:${delivery.reason}`,
-        resend_id: `mock_${userId.slice(0, 8)}`,
-        fire_nepal_id: fireNepalId,
-        registration_method: registrationMethod,
-        next_retry_at: null,
-      });
-      console.info(
-        LOG_PREFIX,
-        JSON.stringify({
-          event: "new_user_email_mocked",
-          userId,
-          reason: delivery.reason,
-        }),
-      );
-      return { ok: true, skipped: true, reason: "mocked" };
-    }
-
-    if (!isResendApiKeyConfigured()) {
-      await markOutbox(admin, rowId, {
-        delivery_status: "failed",
-        subject: tpl.subject,
-        provider_message: "resend_not_configured",
-        fire_nepal_id: fireNepalId,
-        next_retry_at: nextRetryIso(nextAttempt),
-      });
-      return { ok: false, reason: "resend_not_configured" };
-    }
-
-    const r = await sendEmailViaResend({
-      from: resolveResendFromAddress(),
-      to: [delivery.to],
-      subject: tpl.subject,
-      html: tpl.html,
-      text: tpl.text,
-      idempotencyKey,
-    });
-
-    if (!r.ok) {
-      const temporary = r.status === 0 || r.status === 429 || r.status >= 500;
-      await markOutbox(admin, rowId, {
-        delivery_status: "failed",
-        subject: tpl.subject,
-        provider_message: r.message.slice(0, 2000),
-        fire_nepal_id: fireNepalId,
-        registration_method: registrationMethod,
-        next_retry_at: temporary ? nextRetryIso(nextAttempt) : null,
-      });
-      console.error(
-        LOG_PREFIX,
-        JSON.stringify({
-          event: "new_user_email_failed",
-          userId,
-          status: r.status,
-          message: safeLogDetail(r.message, 500),
-        }),
-      );
-      return { ok: false, reason: "send_failed" };
-    }
-
-    await markOutbox(admin, rowId, {
-      delivery_status: "sent",
-      subject: tpl.subject,
-      provider_message: delivery.mode === "test" ? "test_recipient" : null,
-      resend_id: r.id ?? null,
-      fire_nepal_id: fireNepalId,
-      registration_method: registrationMethod,
-      next_retry_at: null,
-    });
-
-    console.info(
-      LOG_PREFIX,
-      JSON.stringify({
-        event: "new_user_email_sent",
+    if (notificationType === "admin_new_member") {
+      return sendAdminOutbox({
+        admin,
+        rowId,
         userId,
-        status: r.status,
-        resendId: r.id ?? null,
-        deliveryMode: delivery.mode,
-      }),
-    );
-    return { ok: true };
+        fireNepalId,
+        fullName,
+        memberEmail,
+        registeredAtIso,
+        registrationMethod,
+        planLabel,
+        verification: emailVerificationLabel(authUser, params.legacyVerified),
+        siteOrigin,
+        idempotencyKey,
+        nextAttempt,
+        authUser,
+      });
+    }
+
+    return sendWelcomeOutbox({
+      admin,
+      rowId,
+      userId,
+      fireNepalId,
+      fullName,
+      memberEmail,
+      registeredAtIso,
+      planLabel,
+      statusLabel,
+      siteOrigin,
+      idempotencyKey,
+      nextAttempt,
+      registrationMethod,
+    });
   } catch (e) {
     const raw = e instanceof Error ? e.stack ?? e.message : String(e);
     console.error(
       LOG_PREFIX,
-      JSON.stringify({
-        event: "new_user_email_failed",
-        userId,
-        message: safeLogDetail(raw, 500),
-      }),
+      JSON.stringify({ event: "notification_failed", userId, message: safeLogDetail(raw, 500) }),
     );
     try {
       await markOutbox(admin, rowId, {
@@ -553,13 +534,358 @@ export async function processAdminNewUserOutboxRow(params: {
     }
     return { ok: false, reason: "exception" };
   } finally {
-    inflightUserIds.delete(userId);
+    inflightKeys.delete(key);
   }
 }
 
+/** @deprecated Prefer processRegistrationOutboxRow. */
+export async function processAdminNewUserOutboxRow(params: {
+  admin: ServiceSb;
+  rowId: string;
+  authUser?: User | null;
+  legacyVerified?: boolean;
+  legacyName?: string;
+}): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
+  return processRegistrationOutboxRow(params);
+}
+
+async function sendAdminOutbox(args: {
+  admin: ServiceSb;
+  rowId: string;
+  userId: string;
+  fireNepalId: string;
+  fullName: string;
+  memberEmail: string;
+  registeredAtIso: string;
+  registrationMethod: string;
+  planLabel: string;
+  verification: string;
+  siteOrigin: string;
+  idempotencyKey: string;
+  nextAttempt: number;
+  authUser: User | null;
+}): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
+  const delivery = resolveAdminNotificationDelivery();
+  if (delivery.mode === "skip") {
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "skipped",
+      provider_message: delivery.reason,
+      fire_nepal_id: args.fireNepalId,
+      next_retry_at: null,
+    });
+    return { ok: true, skipped: true, reason: delivery.reason };
+  }
+
+  const communityStats = await fetchCommunityGrowthStats(args.admin);
+  const testDelivery = delivery.mode === "test" || delivery.mode === "mock";
+  const tpl = buildAdminNewUserEmail({
+    fullName: args.fullName,
+    fireNepalId: args.fireNepalId,
+    email: args.memberEmail,
+    membershipPlanLabel: args.planLabel,
+    registrationDate: formatRegistrationDate(args.registeredAtIso),
+    registrationTimeWithTz: formatRegistrationTimeWithTz(args.registeredAtIso),
+    emailVerificationStatus: args.verification,
+    registrationMethod: args.registrationMethod,
+    memberDetailsUrl: adminMemberDetailsUrl(args.userId, args.siteOrigin),
+    adminDashboardUrl: adminPanelUrl(args.siteOrigin),
+    logoUrl: resolveAdminNewUserLogoUrl(args.siteOrigin),
+    communityStats,
+    testDelivery,
+  });
+
+  if (delivery.mode === "mock") {
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "sent",
+      subject: tpl.subject,
+      provider_message: `mock:${delivery.reason}`,
+      resend_id: `mock_admin_${args.userId.slice(0, 8)}`,
+      fire_nepal_id: args.fireNepalId,
+      registration_method: args.registrationMethod,
+      next_retry_at: null,
+    });
+    console.info(LOG_PREFIX, JSON.stringify({ event: "admin_email_mocked", userId: args.userId, reason: delivery.reason }));
+    return { ok: true, skipped: true, reason: "mocked" };
+  }
+
+  if (!isResendApiKeyConfigured()) {
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "failed",
+      subject: tpl.subject,
+      provider_message: "resend_not_configured",
+      fire_nepal_id: args.fireNepalId,
+      next_retry_at: nextRetryIso(args.nextAttempt),
+    });
+    return { ok: false, reason: "resend_not_configured" };
+  }
+
+  const r = await sendEmailViaResend({
+    from: resolveResendFromAddress(),
+    to: [delivery.to],
+    subject: tpl.subject,
+    html: tpl.html,
+    text: tpl.text,
+    idempotencyKey: args.idempotencyKey,
+  });
+
+  if (!r.ok) {
+    const temporary = r.status === 0 || r.status === 429 || r.status >= 500;
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "failed",
+      subject: tpl.subject,
+      provider_message: r.message.slice(0, 2000),
+      fire_nepal_id: args.fireNepalId,
+      registration_method: args.registrationMethod,
+      next_retry_at: temporary ? nextRetryIso(args.nextAttempt) : null,
+    });
+    console.error(
+      LOG_PREFIX,
+      JSON.stringify({
+        event: "admin_email_failed",
+        userId: args.userId,
+        status: r.status,
+        message: safeLogDetail(r.message, 500),
+      }),
+    );
+    return { ok: false, reason: "send_failed" };
+  }
+
+  await markOutbox(args.admin, args.rowId, {
+    delivery_status: "sent",
+    subject: tpl.subject,
+    provider_message: delivery.mode === "test" ? "test_recipient" : null,
+    resend_id: r.id ?? null,
+    fire_nepal_id: args.fireNepalId,
+    registration_method: args.registrationMethod,
+    next_retry_at: null,
+  });
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "admin_email_sent",
+      userId: args.userId,
+      status: r.status,
+      resendId: r.id ?? null,
+      deliveryMode: delivery.mode,
+    }),
+  );
+  return { ok: true };
+}
+
+async function sendWelcomeOutbox(args: {
+  admin: ServiceSb;
+  rowId: string;
+  userId: string;
+  fireNepalId: string;
+  fullName: string;
+  memberEmail: string;
+  registeredAtIso: string;
+  planLabel: string;
+  statusLabel: string;
+  siteOrigin: string;
+  idempotencyKey: string;
+  nextAttempt: number;
+  registrationMethod: string;
+}): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
+  const delivery = resolveWelcomeNotificationDelivery(args.memberEmail);
+  if (delivery.mode === "skip") {
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "skipped",
+      provider_message: delivery.reason,
+      fire_nepal_id: args.fireNepalId,
+      next_retry_at: null,
+    });
+    return { ok: true, skipped: true, reason: delivery.reason };
+  }
+
+  const testDelivery = delivery.mode === "test" || delivery.mode === "mock";
+  const tpl = buildUserWelcomeEmail({
+    fullName: args.fullName,
+    fireNepalId: args.fireNepalId,
+    membershipPlanLabel: args.planLabel,
+    membershipStatusLabel: args.statusLabel,
+    memberSinceDate: formatRegistrationDate(args.registeredAtIso),
+    logoUrl: resolveWelcomeLogoUrl(args.siteOrigin),
+    startJourneyUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.startJourney, args.siteOrigin),
+    membershipPlansUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.membershipPlans, args.siteOrigin),
+    supportUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.support, args.siteOrigin),
+    profileUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.profile, args.siteOrigin),
+    incomeUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.income, args.siteOrigin),
+    budgetUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.budget, args.siteOrigin),
+    goalsUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.goals, args.siteOrigin),
+    fireJourneyUrl: welcomeAppUrl(WELCOME_EMAIL_ROUTES.fireJourney, args.siteOrigin),
+    features: buildWelcomeFeatureCatalog(),
+    siteOrigin: args.siteOrigin,
+    testDelivery,
+  });
+
+  if (delivery.mode === "mock") {
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "sent",
+      subject: tpl.subject,
+      provider_message: `mock:${delivery.reason}`,
+      resend_id: `mock_welcome_${args.userId.slice(0, 8)}`,
+      fire_nepal_id: args.fireNepalId,
+      registration_method: args.registrationMethod,
+      next_retry_at: null,
+    });
+    console.info(LOG_PREFIX, JSON.stringify({ event: "welcome_email_mocked", userId: args.userId, reason: delivery.reason }));
+    return { ok: true, skipped: true, reason: "mocked" };
+  }
+
+  if (!isResendApiKeyConfigured()) {
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "failed",
+      subject: tpl.subject,
+      provider_message: "resend_not_configured",
+      fire_nepal_id: args.fireNepalId,
+      next_retry_at: nextRetryIso(args.nextAttempt),
+    });
+    return { ok: false, reason: "resend_not_configured" };
+  }
+
+  const r = await sendEmailViaResend({
+    from: resolveResendFromAddress(),
+    to: [delivery.to],
+    subject: tpl.subject,
+    html: tpl.html,
+    text: tpl.text,
+    idempotencyKey: args.idempotencyKey,
+  });
+
+  if (!r.ok) {
+    const temporary = r.status === 0 || r.status === 429 || r.status >= 500;
+    await markOutbox(args.admin, args.rowId, {
+      delivery_status: "failed",
+      subject: tpl.subject,
+      provider_message: r.message.slice(0, 2000),
+      fire_nepal_id: args.fireNepalId,
+      registration_method: args.registrationMethod,
+      next_retry_at: temporary ? nextRetryIso(args.nextAttempt) : null,
+    });
+    console.error(
+      LOG_PREFIX,
+      JSON.stringify({
+        event: "welcome_email_failed",
+        userId: args.userId,
+        status: r.status,
+        message: safeLogDetail(r.message, 500),
+      }),
+    );
+    return { ok: false, reason: "send_failed" };
+  }
+
+  await markOutbox(args.admin, args.rowId, {
+    delivery_status: "sent",
+    subject: tpl.subject,
+    provider_message: delivery.mode === "test" ? "test_recipient" : null,
+    resend_id: r.id ?? null,
+    fire_nepal_id: args.fireNepalId,
+    registration_method: args.registrationMethod,
+    next_retry_at: null,
+  });
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "welcome_email_sent",
+      userId: args.userId,
+      status: r.status,
+      resendId: r.id ?? null,
+      deliveryMode: delivery.mode,
+    }),
+  );
+  return { ok: true };
+}
+
 /**
- * High-level entry: enqueue + process after FIRE Nepal ID exists.
- * Safe to call from signup paths; never throws; never blocks registration.
+ * Enqueue + process both independent registration notifications.
+ * SOT: first persistence of FIRE Nepal ID (send deferred until ID exists).
+ */
+export async function notifyRegistrationEmails(params: {
+  admin: ServiceSb | null | undefined;
+  userId: string;
+  email: string;
+  authUser?: User | null;
+  registrationMethod?: string;
+  legacyVerified?: boolean;
+  legacyName?: string;
+}): Promise<{
+  ok: boolean;
+  admin?: { ok: boolean; skipped?: boolean; reason?: string };
+  welcome?: { ok: boolean; skipped?: boolean; reason?: string };
+  reason?: string;
+}> {
+  const userId = params.userId.trim();
+  if (!userId) return { ok: false, reason: "missing_user_id" };
+  if (!params.admin) return { ok: false, reason: "admin_client_missing" };
+
+  const email = params.email.trim().toLowerCase();
+  if (!email.includes("@")) return { ok: false, reason: "invalid_user_email" };
+
+  console.info(LOG_PREFIX, JSON.stringify({ event: "registration_notify", userId }));
+
+  const profile = await loadProfileForNotify(params.admin, userId);
+  const method = params.registrationMethod ?? detectRegistrationMethod(params.authUser);
+  const shared = {
+    admin: params.admin,
+    userId,
+    email,
+    fireNepalId: profile?.fireNepalId ?? null,
+    registrationMethod: method,
+  };
+
+  const adminEnq = await enqueueRegistrationNotification({
+    ...shared,
+    notificationType: "admin_new_member",
+  });
+  const welcomeEnq = await enqueueRegistrationNotification({
+    ...shared,
+    notificationType: "user_welcome",
+  });
+
+  if (!adminEnq.ok && adminEnq.reason === "outbox_unavailable") {
+    // Migrations lagging: skip durable dual-outbox (do not recurse).
+    console.info(LOG_PREFIX, JSON.stringify({ event: "outbox_unavailable", userId }));
+    return {
+      ok: false,
+      reason: "outbox_unavailable",
+      admin: { ok: false, reason: "outbox_unavailable" },
+      welcome: { ok: false, reason: "outbox_unavailable" },
+    };
+  }
+
+  const adminResult =
+    adminEnq.rowId && !(adminEnq.skipped && adminEnq.reason === "already_sent")
+      ? await processRegistrationOutboxRow({
+          admin: params.admin,
+          rowId: adminEnq.rowId,
+          authUser: params.authUser,
+          legacyVerified: params.legacyVerified,
+          legacyName: params.legacyName ?? profile?.fullName,
+        })
+      : { ok: true, skipped: true, reason: adminEnq.reason ?? "already_sent" };
+
+  const welcomeResult =
+    welcomeEnq.rowId && !(welcomeEnq.skipped && welcomeEnq.reason === "already_sent")
+      ? await processRegistrationOutboxRow({
+          admin: params.admin,
+          rowId: welcomeEnq.rowId,
+          authUser: params.authUser,
+          legacyVerified: params.legacyVerified,
+          legacyName: params.legacyName ?? profile?.fullName,
+        })
+      : { ok: true, skipped: true, reason: welcomeEnq.reason ?? "already_sent" };
+
+  return {
+    ok: true,
+    admin: adminResult,
+    welcome: welcomeResult,
+  };
+}
+
+/**
+ * Sends / enqueues the admin new-user registration email via the durable outbox.
+ * Kept for backward-compatible callers; prefer notifyRegistrationEmails.
  */
 export async function notifyAdminNewUserRegistration(params: {
   admin: ServiceSb | null | undefined;
@@ -570,134 +896,20 @@ export async function notifyAdminNewUserRegistration(params: {
   legacyVerified?: boolean;
   legacyName?: string;
 }): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
-  const userId = params.userId.trim();
-  if (!userId) return { ok: false, skipped: true, reason: "missing_user_id" };
-
-  console.info(LOG_PREFIX, JSON.stringify({ event: "signup_detected", userId }));
-
-  if (!params.admin) {
-    console.info(LOG_PREFIX, JSON.stringify({ event: "skip_new_user", reason: "admin_client_missing", userId }));
-    return { ok: false, skipped: true, reason: "admin_client_missing" };
-  }
-
-  const email = params.email.trim().toLowerCase();
-  if (!email || !email.includes("@")) {
-    console.info(LOG_PREFIX, JSON.stringify({ event: "skip_new_user", reason: "invalid_user_email", userId }));
-    return { ok: false, skipped: true, reason: "invalid_user_email" };
-  }
-
-  const profile = await loadProfileForNotify(params.admin, userId);
-  const method = params.registrationMethod ?? detectRegistrationMethod(params.authUser);
-
-  // If profile/ID not ready yet, still enqueue pending so cron can finish delivery.
-  const enqueued = await enqueueAdminNewUserNotification({
-    admin: params.admin,
-    userId,
-    email,
-    fireNepalId: profile?.fireNepalId ?? null,
-    registrationMethod: method,
-  });
-
-  if (!enqueued.ok && enqueued.reason === "outbox_unavailable") {
-    // Fallback when migration not applied: best-effort direct send without durable outbox.
-    console.info(LOG_PREFIX, JSON.stringify({ event: "fallback_direct_send", userId }));
-    return processDirectFallback(params);
-  }
-
-  if (enqueued.skipped && enqueued.reason === "already_sent") {
-    return { ok: true, skipped: true, reason: "already_sent" };
-  }
-
-  if (!enqueued.rowId) {
-    return { ok: false, reason: enqueued.reason ?? "enqueue_failed" };
-  }
-
-  return processAdminNewUserOutboxRow({
-    admin: params.admin,
-    rowId: enqueued.rowId,
-    authUser: params.authUser,
-    legacyVerified: params.legacyVerified,
-    legacyName: params.legacyName ?? profile?.fullName,
-  });
+  const dual = await notifyRegistrationEmails(params);
+  return dual.admin ?? { ok: dual.ok, reason: dual.reason };
 }
 
-/** Legacy path when outbox table/columns are unavailable. Still never throws. */
-async function processDirectFallback(params: {
-  admin: ServiceSb | null | undefined;
-  userId: string;
-  email: string;
-  authUser?: User | null;
-  registrationMethod?: string;
-  legacyVerified?: boolean;
-  legacyName?: string;
-}): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
-  if (!params.admin) return { ok: false, skipped: true, reason: "admin_client_missing" };
-  const delivery = resolveAdminNotificationDelivery();
-  if (delivery.mode === "skip") return { ok: true, skipped: true, reason: delivery.reason };
-  if (delivery.mode === "mock") {
-    console.info(LOG_PREFIX, JSON.stringify({ event: "new_user_email_mocked", userId: params.userId, reason: delivery.reason }));
-    return { ok: true, skipped: true, reason: "mocked" };
-  }
-  if (!isResendApiKeyConfigured()) return { ok: false, skipped: true, reason: "resend_not_configured" };
-
-  const profile = await loadProfileForNotify(params.admin, params.userId);
-  if (!profile?.fireNepalId) {
-    return { ok: false, reason: "awaiting_fire_nepal_id" };
-  }
-
-  const siteOrigin = getSiteOrigin();
-  const communityStats = await fetchCommunityGrowthStats(params.admin);
-  const registeredAtIso = params.authUser?.created_at ?? profile.createdAt ?? new Date().toISOString();
-  const fullName = profile.fullName || params.legacyName?.trim() || "";
-  const tpl = buildAdminNewUserEmail({
-    fullName,
-    fireNepalId: profile.fireNepalId,
-    email: params.email.trim().toLowerCase(),
-    membershipPlanLabel: profile.planLabel,
-    registrationDate: formatRegistrationDate(registeredAtIso),
-    registrationTimeWithTz: formatRegistrationTimeWithTz(registeredAtIso),
-    emailVerificationStatus: emailVerificationLabel(params.authUser, params.legacyVerified),
-    registrationMethod: params.registrationMethod ?? detectRegistrationMethod(params.authUser),
-    memberDetailsUrl: adminMemberDetailsUrl(params.userId, siteOrigin),
-    adminDashboardUrl: adminPanelUrl(siteOrigin),
-    logoUrl: resolveAdminNewUserLogoUrl(siteOrigin),
-    communityStats,
-    testDelivery: delivery.mode === "test",
-  });
-
-  const r = await sendEmailViaResend({
-    from: resolveResendFromAddress(),
-    to: [delivery.to],
-    subject: tpl.subject,
-    html: tpl.html,
-    text: tpl.text,
-    idempotencyKey: adminNewUserIdempotencyKey(params.userId),
-  });
-  if (!r.ok) {
-    console.error(
-      LOG_PREFIX,
-      JSON.stringify({
-        event: "new_user_email_failed",
-        userId: params.userId,
-        status: r.status,
-        message: safeLogDetail(r.message, 500),
-      }),
-    );
-    return { ok: false, reason: "send_failed" };
-  }
-  console.info(
-    LOG_PREFIX,
-    JSON.stringify({ event: "new_user_email_sent", userId: params.userId, status: r.status, resendId: r.id ?? null }),
-  );
-  return { ok: true };
+export function isEligibleForRegistrationEnqueue(createdAtIso: string | null | undefined, now = Date.now()): boolean {
+  if (!createdAtIso) return false;
+  const createdMs = Date.parse(createdAtIso);
+  if (!Number.isFinite(createdMs)) return false;
+  return now - createdMs <= REGISTRATION_ENQUEUE_MAX_AGE_MS;
 }
 
-/**
- * Cron helper: process pending/failed outbox rows whose next_retry_at is due.
- */
 export async function processAdminNewUserOutboxRetries(
   admin: ServiceSb,
-  limit = 25,
+  limit = 40,
 ): Promise<{ processed: number; sent: number; failed: number; skipped: number }> {
   const nowIso = new Date().toISOString();
   const { data, error } = await admin
@@ -722,7 +934,7 @@ export async function processAdminNewUserOutboxRetries(
   let failed = 0;
   let skipped = 0;
   for (const row of data ?? []) {
-    const result = await processAdminNewUserOutboxRow({ admin, rowId: row.id });
+    const result = await processRegistrationOutboxRow({ admin, rowId: row.id });
     if (result.ok && !result.skipped) sent += 1;
     else if (result.ok && result.skipped) skipped += 1;
     else failed += 1;
@@ -730,7 +942,6 @@ export async function processAdminNewUserOutboxRetries(
   return { processed: (data ?? []).length, sent, failed, skipped };
 }
 
-/** Test-only: clear process-local inflight state. */
 export function __resetAdminNewUserEmailDedupeForTests(): void {
-  inflightUserIds.clear();
+  inflightKeys.clear();
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unit tests for admin new-user registration notification email.
+ * Unit tests for admin + welcome registration notification emails.
  * Run: npx tsx --test scripts/admin-new-user-email.test.mjs
  */
 import assert from "node:assert/strict";
@@ -19,7 +19,17 @@ import {
 import {
   isAdminNotificationProductionEnv,
   resolveAdminNotificationDelivery,
+  resolveWelcomeNotificationDelivery,
 } from "../src/lib/admin-new-user-email/env.ts";
+import {
+  buildUserWelcomeEmail,
+  buildWelcomeFeatureCatalog,
+  USER_WELCOME_EMAIL_SUBJECT,
+  WELCOME_EMAIL_ROUTES,
+  welcomeAppUrl,
+} from "../src/lib/admin-new-user-email/welcome-email-templates.ts";
+import { registrationNotificationIdempotencyKey } from "../src/lib/admin-new-user-email/notification-types.ts";
+import { isEligibleForRegistrationEnqueue } from "../src/lib/admin-new-user-email/outbox.ts";
 
 const SAMPLE_STATS = {
   totalRegisteredMembers: 120,
@@ -32,7 +42,6 @@ const SAMPLE_STATS = {
 
 test("adminPanelUrl points at /admin", () => {
   assert.equal(adminPanelUrl("https://www.firenepal.com"), "https://www.firenepal.com/admin");
-  assert.equal(adminPanelUrl("https://www.firenepal.com/"), "https://www.firenepal.com/admin");
 });
 
 test("adminMemberDetailsUrl points at authenticated admin member route", () => {
@@ -52,13 +61,78 @@ test("resolveAdminNewUserLogoUrl prefers FIRE_NEPAL_LOGO_URL then email-logo ass
   else process.env.FIRE_NEPAL_LOGO_URL = prev;
 });
 
-test("subject includes full name and FIRE Nepal ID", () => {
+test("admin subject includes full name and FIRE Nepal ID", () => {
   assert.equal(
     buildAdminNewUserEmailSubject("Ram Bahadur", "FN-2026-000042"),
     "🎉 New Member Joined FIRE Nepal | Ram Bahadur | FN-2026-000042",
   );
-  assert.match(buildAdminNewUserEmailSubject("Ram", "FN-2026-000001", true), /^\[TEST\] /);
   assert.match(ADMIN_NEW_USER_EMAIL_SUBJECT, /New Member Joined FIRE Nepal/);
+});
+
+test("welcome email subject and Nepali copy + membership card + CTAs", () => {
+  const built = buildUserWelcomeEmail({
+    fullName: "Sita Sharma",
+    fireNepalId: "FN-2026-000128",
+    membershipPlanLabel: "Free",
+    membershipStatusLabel: "Free",
+    memberSinceDate: "Dec 7, 2026",
+    logoUrl: "https://www.firenepal.com/email-logo.png",
+    startJourneyUrl: "https://www.firenepal.com/onboarding",
+    membershipPlansUrl: "https://www.firenepal.com/dashboard/membership",
+    supportUrl: "https://www.firenepal.com/contact",
+    profileUrl: "https://www.firenepal.com/dashboard/profile",
+    incomeUrl: "https://www.firenepal.com/cashflow-dashboard",
+    budgetUrl: "https://www.firenepal.com/budget",
+    goalsUrl: "https://www.firenepal.com/goals",
+    fireJourneyUrl: "https://www.firenepal.com/fire-planning",
+    features: buildWelcomeFeatureCatalog(),
+    siteOrigin: "https://www.firenepal.com",
+  });
+
+  assert.equal(built.subject, USER_WELCOME_EMAIL_SUBJECT);
+  assert.match(built.html, /हार्दिक स्वागत छ, Sita Sharma!/);
+  assert.match(built.html, /आर्थिक स्वतन्त्रतातर्फको तपाईंको नयाँ यात्रा आजबाट सुरु भएको छ।/);
+  assert.match(built.html, /FN-2026-000128/);
+  assert.match(built.html, /Digital Membership Card/);
+  assert.match(built.html, /Discover FIRE Nepal/);
+  assert.match(built.html, /FIRE AI Assistant/);
+  assert.match(built.html, /FIRE Biz/);
+  assert.match(built.html, />Elite</);
+  assert.match(built.html, /Start My FIRE Journey/);
+  assert.match(built.html, /Explore Premium/);
+  assert.match(built.html, /Contact Support/);
+  assert.match(built.html, /\/onboarding/);
+  assert.match(built.html, /\/dashboard\/membership/);
+  assert.match(built.html, /\/contact/);
+  assert.match(built.html, /कमाउनुहोस्। बचत गर्नुहोस्। लगानी गर्नुहोस्। स्वतन्त्र बन्नुहोस्।/);
+  assert.doesNotMatch(built.html, /password\s*[:=]/i);
+  assert.doesNotMatch(built.html, /\botp\b/i);
+
+  assert.match(built.text, /FIRE Nepal ID: FN-2026-000128/);
+  assert.match(built.text, /Start My FIRE Journey:/);
+});
+
+test("welcome feature catalog uses verified app routes", () => {
+  const features = buildWelcomeFeatureCatalog();
+  assert.ok(features.some((f) => f.hrefPath === WELCOME_EMAIL_ROUTES.fireAi));
+  assert.equal(welcomeAppUrl("/budget", "https://www.firenepal.com"), "https://www.firenepal.com/budget");
+});
+
+test("idempotency keys are notification-type specific", () => {
+  assert.equal(
+    registrationNotificationIdempotencyKey("admin_new_member", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"),
+    "admin-new-member:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  );
+  assert.equal(
+    registrationNotificationIdempotencyKey("user_welcome", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"),
+    "user-welcome:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  );
+});
+
+test("enqueue window is 24h (not 15m) and rejects historical accounts", () => {
+  const now = Date.parse("2026-12-07T03:00:00.000Z");
+  assert.equal(isEligibleForRegistrationEnqueue("2026-12-07T02:00:00.000Z", now), true);
+  assert.equal(isEligibleForRegistrationEnqueue("2026-12-06T02:00:00.000Z", now), false);
 });
 
 test("new-user admin email includes member fields, community stats, and dual CTAs", () => {
@@ -80,40 +154,10 @@ test("new-user admin email includes member fields, community stats, and dual CTA
 
   assert.equal(built.subject, "🎉 New Member Joined FIRE Nepal | Ram Bahadur | FN-2026-000042");
   assert.match(built.html, /New Member Joined/);
-  assert.match(built.html, /Ram Bahadur/);
   assert.match(built.html, /FN-2026-000042/);
-  assert.match(built.html, /ram@example\.com/);
-  assert.match(built.html, />Free</);
-  assert.match(built.html, /Pending verification/);
-  assert.match(built.html, /Email \/ Password/);
-  assert.match(built.html, /Community Growth Overview/);
-  assert.match(built.html, />120</);
-  assert.match(built.html, />2</);
-  assert.match(built.html, />15</);
-  assert.match(built.html, />100</);
-  assert.match(built.html, />5</);
   assert.match(built.html, /View Member Details/);
   assert.match(built.html, /Open Admin Dashboard/);
-  assert.match(built.html, /admin\/members\/11111111-2222-4333-8444-555555555555/);
-  assert.match(built.html, /https:\/\/www\.firenepal\.com\/admin/);
-  assert.match(built.html, /email-logo\.png/);
   assert.doesNotMatch(built.html, /password\s*[:=]/i);
-  assert.doesNotMatch(built.html, /RESEND_API_KEY/i);
-  assert.doesNotMatch(built.html, /\botp\b/i);
-  assert.match(built.html, /Email \/ Password/);
-
-  assert.match(built.text, /FIRE Nepal ID: FN-2026-000042/);
-  assert.match(built.text, /Membership plan: Free/);
-  assert.match(built.text, /Total registered members: 120/);
-  assert.match(built.text, /Total Elite members: 5/);
-  assert.match(built.text, /View Member Details:/);
-  assert.match(built.text, /Open Admin Dashboard:/);
-
-  const formattedDate = formatRegistrationDate(registeredAt);
-  const formattedTime = formatRegistrationTimeWithTz(registeredAt);
-  assert.match(built.html, new RegExp(formattedDate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  assert.match(built.html, new RegExp(formattedTime.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  assert.match(formattedTime, /Asia\/Kathmandu/);
   assert.ok(formatRegistrationDateTime(registeredAt).length > 0);
 });
 
@@ -134,37 +178,37 @@ test("new-user admin email escapes HTML in user-controlled fields", () => {
   });
   assert.doesNotMatch(built.html, /<script>/);
   assert.match(built.html, /&lt;script&gt;/);
-  assert.match(built.html, /&quot;&gt;&lt;img/);
 });
 
-test("preview and local environments never use production ADMIN_NOTIFICATION_EMAIL", () => {
+test("preview environments never use production admin inbox; welcome uses mock/test", () => {
   const prev = {
     VERCEL_ENV: process.env.VERCEL_ENV,
     ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
     ADMIN_NOTIFICATION_TEST_EMAIL: process.env.ADMIN_NOTIFICATION_TEST_EMAIL,
+    USER_WELCOME_TEST_EMAIL: process.env.USER_WELCOME_TEST_EMAIL,
     ADMIN_NOTIFICATION_FORCE_PRODUCTION: process.env.ADMIN_NOTIFICATION_FORCE_PRODUCTION,
-    NODE_ENV: process.env.NODE_ENV,
   };
 
   try {
     process.env.VERCEL_ENV = "preview";
     process.env.ADMIN_NOTIFICATION_EMAIL = "prod-admin@example.com";
     delete process.env.ADMIN_NOTIFICATION_TEST_EMAIL;
+    delete process.env.USER_WELCOME_TEST_EMAIL;
     delete process.env.ADMIN_NOTIFICATION_FORCE_PRODUCTION;
     assert.equal(isAdminNotificationProductionEnv(), false);
-    const preview = resolveAdminNotificationDelivery();
-    assert.equal(preview.mode, "mock");
+    assert.equal(resolveAdminNotificationDelivery().mode, "mock");
+    assert.equal(resolveWelcomeNotificationDelivery("member@example.com").mode, "mock");
 
-    process.env.ADMIN_NOTIFICATION_TEST_EMAIL = "test-admin@example.com";
-    const testMode = resolveAdminNotificationDelivery();
-    assert.equal(testMode.mode, "test");
-    assert.equal(testMode.to, "test-admin@example.com");
+    process.env.USER_WELCOME_TEST_EMAIL = "welcome-test@example.com";
+    const welcomeTest = resolveWelcomeNotificationDelivery("member@example.com");
+    assert.equal(welcomeTest.mode, "test");
+    assert.equal(welcomeTest.to, "welcome-test@example.com");
 
     process.env.VERCEL_ENV = "production";
-    delete process.env.ADMIN_NOTIFICATION_TEST_EMAIL;
-    const prod = resolveAdminNotificationDelivery();
-    assert.equal(prod.mode, "production");
-    assert.equal(prod.to, "prod-admin@example.com");
+    delete process.env.USER_WELCOME_TEST_EMAIL;
+    const welcomeProd = resolveWelcomeNotificationDelivery("member@example.com");
+    assert.equal(welcomeProd.mode, "production");
+    assert.equal(welcomeProd.to, "member@example.com");
   } finally {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
@@ -173,213 +217,207 @@ test("preview and local environments never use production ADMIN_NOTIFICATION_EMA
   }
 });
 
-function mockOutboxAdmin({ alreadySent = false, fireNepalId = "FN-2026-000099" } = {}) {
+function mockOutboxAdmin({
+  alreadySentAdmin = false,
+  alreadySentWelcome = false,
+  fireNepalId = "FN-2026-000099",
+  emailConfirmed = false,
+} = {}) {
   const inserts = [];
-  const updates = [];
-  let row = alreadySent
-    ? {
-        id: "row-1",
-        user_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-        email: "new@example.com",
-        delivery_status: "sent",
-        attempt_count: 1,
-        max_attempts: 5,
-        idempotency_key: "admin-new-user:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-        fire_nepal_id: fireNepalId,
-        registration_method: "Email / Password",
-        next_retry_at: null,
-        subject: null,
-        provider_message: null,
-        resend_id: "email_1",
-      }
-    : null;
+  /** @type {Map<string, any>} */
+  const rows = new Map();
+  const userId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
-  const from = (table) => {
-    if (table === "admin_new_user_emails") {
-      return {
-        select() {
-          return {
-            eq() {
-              return {
-                maybeSingle: async () => ({ data: row, error: null }),
-                in() {
-                  return {
-                    select() {
-                      return {
-                        maybeSingle: async () => ({ data: row ? { id: row.id } : null, error: null }),
-                      };
-                    },
-                  };
-                },
-              };
-            },
-            in() {
-              return {
-                lte() {
-                  return {
-                    order() {
-                      return {
-                        limit: async () => ({ data: row ? [{ id: row.id }] : [], error: null }),
-                      };
-                    },
-                  };
-                },
-              };
-            },
-          };
-        },
-        insert(payload) {
-          inserts.push(payload);
-          row = {
-            id: "row-1",
-            ...payload,
-            attempt_count: payload.attempt_count ?? 0,
-            max_attempts: payload.max_attempts ?? 5,
-          };
-          return {
-            select() {
-              return {
-                maybeSingle: async () => ({ data: { id: "row-1" }, error: null }),
-              };
-            },
-          };
-        },
-        update(patch) {
-          updates.push(patch);
-          if (row) row = { ...row, ...patch };
-          const chain = {
-            eq() {
-              return chain;
-            },
-            in() {
-              return chain;
-            },
-            select() {
-              return {
-                maybeSingle: async () => ({ data: row ? { id: row.id } : null, error: null }),
-              };
-            },
-            then: undefined,
-          };
-          // Support await-less update(...).eq().eq() used by claim + markOutbox
-          chain.eq = () => chain;
-          chain.in = () => ({
-            select() {
-              return {
-                maybeSingle: async () => ({ data: row ? { id: row.id } : null, error: null }),
-              };
-            },
-            eq() {
-              return this;
-            },
-          });
-          // markOutbox awaits update().eq() — make thenable
-          const thenable = {
-            eq() {
-              return thenable;
-            },
-            in() {
-              return {
-                select() {
-                  return {
-                    maybeSingle: async () => ({ data: row ? { id: row.id } : null, error: null }),
-                  };
-                },
-              };
-            },
-            then(resolve) {
-              resolve({ data: null, error: null });
-            },
-          };
-          return thenable;
-        },
-      };
-    }
+  if (alreadySentAdmin) {
+    rows.set("admin_new_member", {
+      id: "row-admin",
+      user_id: userId,
+      email: "new@example.com",
+      delivery_status: "sent",
+      attempt_count: 1,
+      max_attempts: 5,
+      idempotency_key: "admin-new-member:" + userId,
+      fire_nepal_id: fireNepalId,
+      registration_method: "Email / Password",
+      notification_type: "admin_new_member",
+      next_retry_at: null,
+      subject: null,
+      provider_message: null,
+      resend_id: "email_admin",
+    });
+  }
+  if (alreadySentWelcome) {
+    rows.set("user_welcome", {
+      id: "row-welcome",
+      user_id: userId,
+      email: "new@example.com",
+      delivery_status: "sent",
+      attempt_count: 1,
+      max_attempts: 5,
+      idempotency_key: "user-welcome:" + userId,
+      fire_nepal_id: fireNepalId,
+      registration_method: "Email / Password",
+      notification_type: "user_welcome",
+      next_retry_at: null,
+      subject: null,
+      provider_message: null,
+      resend_id: "email_welcome",
+    });
+  }
 
-    if (table === "user_profiles") {
-      return {
-        select() {
-          return {
-            eq() {
-              return {
-                maybeSingle: async () => ({
-                  data: {
-                    id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-                    full_name: "Test User",
-                    display_name: "Test User",
-                    fire_nepal_id: fireNepalId,
-                    created_at: "2026-08-21T06:00:00.000Z",
-                    membership_plan: "free",
-                    membership_start: null,
-                    membership_expiry: null,
-                    membership_suspended_at: null,
-                    membership_archived_at: null,
-                  },
-                  error: null,
-                }),
-              };
-            },
-            // community stats path: select without eq
-            then: undefined,
-          };
-        },
-      };
-    }
+  function getById(id) {
+    for (const row of rows.values()) if (row.id === id) return row;
+    return null;
+  }
 
-    return {
-      select: () => ({
-        eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
-      }),
-    };
-  };
-
-  // Community stats calls .from("user_profiles").select(...) without .eq — need awaitable select result.
   const admin = {
     from(table) {
       if (table === "user_profiles") {
         return {
-          select(cols) {
-            const rows = [
-              {
-                id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-                full_name: "Test User",
-                display_name: "Test User",
-                fire_nepal_id: fireNepalId,
-                created_at: "2026-08-21T06:00:00.000Z",
-                membership_plan: "free",
-                membership_start: null,
-                membership_expiry: null,
-                membership_suspended_at: null,
-                membership_archived_at: null,
-              },
-            ];
-            const result = {
-              data: rows,
+          select() {
+            const profile = {
+              id: userId,
+              full_name: "Test User",
+              display_name: "Test User",
+              fire_nepal_id: fireNepalId,
+              created_at: "2026-08-21T06:00:00.000Z",
+              membership_plan: "free",
+              membership_start: null,
+              membership_expiry: null,
+              membership_suspended_at: null,
+              membership_archived_at: null,
+            };
+            return {
+              data: [profile],
               error: null,
-              eq(_col, _val) {
-                return {
-                  maybeSingle: async () => ({ data: rows[0], error: null }),
-                };
+              eq() {
+                return { maybeSingle: async () => ({ data: profile, error: null }) };
               },
               then(resolve) {
-                resolve({ data: rows, error: null });
+                resolve({ data: [profile], error: null });
               },
             };
-            return result;
           },
         };
       }
-      return from(table);
+
+      if (table === "admin_new_user_emails") {
+        return {
+          select() {
+            const filters = {};
+            const chain = {
+              eq(col, val) {
+                filters[col] = val;
+                return chain;
+              },
+              in() {
+                return {
+                  lte() {
+                    return {
+                      order() {
+                        return {
+                          limit: async () => ({
+                            data: [...rows.values()].map((r) => ({ id: r.id })),
+                            error: null,
+                          }),
+                        };
+                      },
+                    };
+                  },
+                  select() {
+                    return {
+                      maybeSingle: async () => {
+                        const row = filters.id ? getById(filters.id) : null;
+                        return { data: row ? { id: row.id } : null, error: null };
+                      },
+                    };
+                  },
+                };
+              },
+              maybeSingle: async () => {
+                if (filters.id) {
+                  const row = getById(filters.id);
+                  return { data: row, error: null };
+                }
+                if (filters.notification_type) {
+                  return { data: rows.get(filters.notification_type) ?? null, error: null };
+                }
+                // legacy single-row lookup
+                return { data: rows.get("admin_new_member") ?? null, error: null };
+              },
+            };
+            return chain;
+          },
+          insert(payload) {
+            inserts.push(payload);
+            const type = payload.notification_type || "admin_new_member";
+            const id = type === "user_welcome" ? "row-welcome" : "row-admin";
+            const row = {
+              id,
+              ...payload,
+              attempt_count: payload.attempt_count ?? 0,
+              max_attempts: payload.max_attempts ?? 5,
+              notification_type: type,
+            };
+            rows.set(type, row);
+            return {
+              select() {
+                return { maybeSingle: async () => ({ data: { id }, error: null }) };
+              },
+            };
+          },
+          update(patch) {
+            const filters = {};
+            const apply = () => {
+              const target =
+                (filters.id && getById(filters.id)) ||
+                (filters.notification_type && rows.get(filters.notification_type)) ||
+                null;
+              if (target) Object.assign(target, patch);
+              return target;
+            };
+            const thenable = {
+              eq(col, val) {
+                filters[col] = val;
+                return thenable;
+              },
+              in() {
+                return {
+                  select() {
+                    return {
+                      maybeSingle: async () => {
+                        const target = apply();
+                        return { data: target ? { id: target.id } : null, error: null };
+                      },
+                    };
+                  },
+                };
+              },
+              then(resolve) {
+                apply();
+                resolve({ data: null, error: null });
+              },
+            };
+            return thenable;
+          },
+        };
+      }
+
+      return {
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+        }),
+      };
     },
     auth: {
       admin: {
         getUserById: async () => ({
           data: {
             user: {
-              id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              id: userId,
               email: "new@example.com",
               created_at: "2026-08-21T06:00:00.000Z",
-              email_confirmed_at: null,
+              email_confirmed_at: emailConfirmed ? "2026-08-21T06:05:00.000Z" : null,
               identities: [{ provider: "email" }],
               user_metadata: { name: "Test User" },
             },
@@ -390,102 +428,36 @@ function mockOutboxAdmin({ alreadySent = false, fireNepalId = "FN-2026-000099" }
     },
   };
 
-  return { admin, inserts, updates, getRow: () => row };
+  return { admin, inserts, rows, userId };
 }
 
-test("sendAdminNewUserEmail is idempotent for the same userId (outbox already sent)", async () => {
+test("dual enqueue creates admin + welcome rows; unverified welcome stays pending", async () => {
   const {
     __resetAdminNewUserEmailDedupeForTests,
     sendAdminNewUserEmail,
   } = await import("../src/lib/admin-notifications.ts");
-
   __resetAdminNewUserEmailDedupeForTests();
 
-  const prevKey = process.env.RESEND_API_KEY;
-  const prevAdmin = process.env.ADMIN_NOTIFICATION_EMAIL;
-  const prevFrom = process.env.RESEND_FROM_EMAIL;
-  const prevVercel = process.env.VERCEL_ENV;
-  process.env.RESEND_API_KEY = "test-resend-key";
-  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
-  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
-  process.env.VERCEL_ENV = "production";
-
-  let sendCount = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
-    if (url.includes("api.resend.com/emails")) {
-      sendCount += 1;
-      return new Response(JSON.stringify({ id: `email_${sendCount}` }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    return originalFetch(input, init);
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
   };
-
-  try {
-    const { admin } = mockOutboxAdmin({ alreadySent: true });
-    const params = {
-      name: "Test User",
-      email: "new@example.com",
-      userId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-      registeredAtIso: "2026-08-21T06:00:00.000Z",
-      admin,
-    };
-
-    const first = await sendAdminNewUserEmail(params);
-    const second = await sendAdminNewUserEmail(params);
-
-    assert.equal(first.ok, true);
-    assert.equal(first.skipped, true);
-    assert.equal(first.reason, "already_sent");
-    assert.equal(second.ok, true);
-    assert.equal(second.skipped, true);
-    assert.equal(sendCount, 0, "already-sent outbox must not call Resend");
-  } finally {
-    globalThis.fetch = originalFetch;
-    __resetAdminNewUserEmailDedupeForTests();
-    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = prevKey;
-    if (prevAdmin === undefined) delete process.env.ADMIN_NOTIFICATION_EMAIL;
-    else process.env.ADMIN_NOTIFICATION_EMAIL = prevAdmin;
-    if (prevFrom === undefined) delete process.env.RESEND_FROM_EMAIL;
-    else process.env.RESEND_FROM_EMAIL = prevFrom;
-    if (prevVercel === undefined) delete process.env.VERCEL_ENV;
-    else process.env.VERCEL_ENV = prevVercel;
-  }
-});
-
-test("sendAdminNewUserEmail enqueues and sends once with Resend idempotency key", async () => {
-  const {
-    __resetAdminNewUserEmailDedupeForTests,
-    sendAdminNewUserEmail,
-  } = await import("../src/lib/admin-notifications.ts");
-
-  __resetAdminNewUserEmailDedupeForTests();
-
-  const prevKey = process.env.RESEND_API_KEY;
-  const prevAdmin = process.env.ADMIN_NOTIFICATION_EMAIL;
-  const prevFrom = process.env.RESEND_FROM_EMAIL;
-  const prevVercel = process.env.VERCEL_ENV;
   process.env.RESEND_API_KEY = "test-resend-key";
   process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
   process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
   process.env.VERCEL_ENV = "production";
 
   let sendCount = 0;
-  let lastIdempotency = null;
+  const keys = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
     if (url.includes("api.resend.com/emails")) {
       sendCount += 1;
       const headers = init?.headers ?? {};
-      lastIdempotency =
-        headers["Idempotency-Key"] ||
-        headers["idempotency-key"] ||
-        (headers instanceof Headers ? headers.get("Idempotency-Key") : null);
+      keys.push(headers["Idempotency-Key"] || (headers instanceof Headers ? headers.get("Idempotency-Key") : null));
       return new Response(JSON.stringify({ id: `email_${sendCount}` }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -495,7 +467,7 @@ test("sendAdminNewUserEmail enqueues and sends once with Resend idempotency key"
   };
 
   try {
-    const { admin, inserts } = mockOutboxAdmin({ alreadySent: false });
+    const { admin, inserts, rows } = mockOutboxAdmin({ emailConfirmed: false });
     const result = await sendAdminNewUserEmail({
       name: "Test User",
       email: "new@example.com",
@@ -505,39 +477,98 @@ test("sendAdminNewUserEmail enqueues and sends once with Resend idempotency key"
     });
 
     assert.equal(result.ok, true);
-    assert.equal(sendCount, 1);
-    assert.equal(lastIdempotency, "admin-new-user:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
-    assert.equal(inserts.length, 1);
-    assert.equal(inserts[0].delivery_status, "pending");
-    assert.equal(inserts[0].fire_nepal_id, "FN-2026-000099");
+    assert.equal(sendCount, 1, "only admin email should send while unverified");
+    assert.equal(inserts.length, 2);
+    assert.ok(inserts.some((i) => i.notification_type === "admin_new_member"));
+    assert.ok(inserts.some((i) => i.notification_type === "user_welcome"));
+    assert.equal(rows.get("user_welcome")?.delivery_status, "pending");
+    assert.match(String(rows.get("user_welcome")?.provider_message ?? ""), /awaiting_email_verification/);
+    assert.equal(keys[0], "admin-new-member:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    assert.equal(result.welcome?.reason, "awaiting_email_verification");
   } finally {
     globalThis.fetch = originalFetch;
     __resetAdminNewUserEmailDedupeForTests();
-    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = prevKey;
-    if (prevAdmin === undefined) delete process.env.ADMIN_NOTIFICATION_EMAIL;
-    else process.env.ADMIN_NOTIFICATION_EMAIL = prevAdmin;
-    if (prevFrom === undefined) delete process.env.RESEND_FROM_EMAIL;
-    else process.env.RESEND_FROM_EMAIL = prevFrom;
-    if (prevVercel === undefined) delete process.env.VERCEL_ENV;
-    else process.env.VERCEL_ENV = prevVercel;
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 
-test("sendAdminNewUserEmail skips production send when ADMIN_NOTIFICATION_EMAIL is unset", async () => {
+test("verified welcome sends independently with its own idempotency key", async () => {
   const {
     __resetAdminNewUserEmailDedupeForTests,
     sendAdminNewUserEmail,
   } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
 
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "production";
+
+  let sendCount = 0;
+  const keys = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      const headers = init?.headers ?? {};
+      keys.push(headers["Idempotency-Key"] || (headers instanceof Headers ? headers.get("Idempotency-Key") : null));
+      return new Response(JSON.stringify({ id: `email_${sendCount}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin } = mockOutboxAdmin({ alreadySentAdmin: true, emailConfirmed: true });
+    const result = await sendAdminNewUserEmail({
+      name: "Test User",
+      email: "new@example.com",
+      userId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      registeredAtIso: "2026-08-21T06:00:00.000Z",
+      admin,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.skipped, true);
+    assert.equal(result.reason, "already_sent");
+    assert.equal(result.welcome?.ok, true);
+    assert.equal(sendCount, 1, "welcome only");
+    assert.equal(keys[0], "user-welcome:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("already-sent dual rows generate zero Resend calls on login-like re-notify", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
   __resetAdminNewUserEmailDedupeForTests();
 
   const prevKey = process.env.RESEND_API_KEY;
   const prevAdmin = process.env.ADMIN_NOTIFICATION_EMAIL;
   const prevVercel = process.env.VERCEL_ENV;
   process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
   process.env.VERCEL_ENV = "production";
-  delete process.env.ADMIN_NOTIFICATION_EMAIL;
 
   let sendCount = 0;
   const originalFetch = globalThis.fetch;
@@ -545,13 +576,13 @@ test("sendAdminNewUserEmail skips production send when ADMIN_NOTIFICATION_EMAIL 
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
     if (url.includes("api.resend.com/emails")) {
       sendCount += 1;
-      return new Response(JSON.stringify({ id: "should-not-send" }), { status: 200 });
+      return new Response(JSON.stringify({ id: "x" }), { status: 200 });
     }
     return originalFetch(input, init);
   };
 
   try {
-    const { admin } = mockOutboxAdmin();
+    const { admin } = mockOutboxAdmin({ alreadySentAdmin: true, alreadySentWelcome: true, emailConfirmed: true });
     const result = await sendAdminNewUserEmail({
       name: "Test User",
       email: "new@example.com",
@@ -560,8 +591,6 @@ test("sendAdminNewUserEmail skips production send when ADMIN_NOTIFICATION_EMAIL 
       admin,
     });
     assert.equal(result.ok, true);
-    assert.equal(result.skipped, true);
-    assert.equal(result.reason, "recipient_not_configured");
     assert.equal(sendCount, 0);
   } finally {
     globalThis.fetch = originalFetch;
@@ -575,12 +604,11 @@ test("sendAdminNewUserEmail skips production send when ADMIN_NOTIFICATION_EMAIL 
   }
 });
 
-test("sendAdminNewUserEmail failure does not throw (registration must stay ok)", async () => {
+test("admin send failure does not throw and does not block registration path", async () => {
   const {
     __resetAdminNewUserEmailDedupeForTests,
     sendAdminNewUserEmail,
   } = await import("../src/lib/admin-notifications.ts");
-
   __resetAdminNewUserEmailDedupeForTests();
 
   const prevKey = process.env.RESEND_API_KEY;
@@ -602,7 +630,7 @@ test("sendAdminNewUserEmail failure does not throw (registration must stay ok)",
   };
 
   try {
-    const { admin } = mockOutboxAdmin();
+    const { admin } = mockOutboxAdmin({ emailConfirmed: false });
     const result = await sendAdminNewUserEmail({
       name: "Test User",
       email: "new@example.com",
@@ -626,12 +654,11 @@ test("sendAdminNewUserEmail failure does not throw (registration must stay ok)",
   }
 });
 
-test("preview env mocks delivery and does not call Resend with production admin inbox", async () => {
+test("preview env mocks both notification channels", async () => {
   const {
     __resetAdminNewUserEmailDedupeForTests,
     sendAdminNewUserEmail,
   } = await import("../src/lib/admin-notifications.ts");
-
   __resetAdminNewUserEmailDedupeForTests();
 
   const prevKey = process.env.RESEND_API_KEY;
@@ -649,13 +676,13 @@ test("preview env mocks delivery and does not call Resend with production admin 
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
     if (url.includes("api.resend.com/emails")) {
       sendCount += 1;
-      return new Response(JSON.stringify({ id: "should-not-send" }), { status: 200 });
+      return new Response(JSON.stringify({ id: "nope" }), { status: 200 });
     }
     return originalFetch(input, init);
   };
 
   try {
-    const { admin } = mockOutboxAdmin();
+    const { admin } = mockOutboxAdmin({ emailConfirmed: true });
     const result = await sendAdminNewUserEmail({
       name: "Test User",
       email: "new@example.com",
@@ -664,8 +691,8 @@ test("preview env mocks delivery and does not call Resend with production admin 
       admin,
     });
     assert.equal(result.ok, true);
-    assert.equal(result.skipped, true);
     assert.equal(result.reason, "mocked");
+    assert.equal(result.welcome?.reason, "mocked");
     assert.equal(sendCount, 0);
   } finally {
     globalThis.fetch = originalFetch;

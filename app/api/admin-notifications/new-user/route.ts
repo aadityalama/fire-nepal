@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   detectRegistrationMethod,
+  isEligibleForRegistrationEnqueue,
   scheduleAdminNotification,
 } from "@/lib/admin-new-user-email/outbox";
 import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
@@ -13,12 +14,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 
 type Body = { userId?: string };
 
-const LOG_PREFIX = "[FIRE Nepal admin-notify]";
+const LOG_PREFIX = "[FIRE Nepal registration-notify]";
 
 /**
- * Called by the browser after Supabase `signUp` succeeds so admin email does not block signup.
- * The service role loads the user + profile (client cannot forge trusted membership / FIRE Nepal ID).
- * Delivery is enqueued in the durable outbox and processed in the background.
+ * Called after Supabase signUp (and auth callback verification) so emails never block registration.
+ * Enqueues independent admin_new_member + user_welcome outbox rows.
+ * Delivery waits for FIRE Nepal ID; welcome also waits for verified email.
  */
 export async function POST(req: Request) {
   if (!isSupabaseConfigured()) {
@@ -53,14 +54,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "User has no email." }, { status: 400 });
   }
 
-  // Only notify for freshly created accounts (signup window). Prevents re-POSTing old userIds
-  // and avoids treating ordinary logins / stale retries as new registrations.
-  const createdMs = u.created_at ? Date.parse(u.created_at) : NaN;
-  const MAX_AGE_MS = 15 * 60 * 1000;
-  if (!Number.isFinite(createdMs) || Date.now() - createdMs > MAX_AGE_MS) {
+  // Prevent historical backfill while allowing delayed FIRE Nepal ID within enqueue window.
+  if (!isEligibleForRegistrationEnqueue(u.created_at)) {
     console.info(
       LOG_PREFIX,
-      JSON.stringify({ event: "skip_new_user", reason: "user_not_recently_created", userId: u.id }),
+      JSON.stringify({ event: "skip_new_user", reason: "user_outside_enqueue_window", userId: u.id }),
     );
     return NextResponse.json({ ok: true, skipped: true, reason: "not_recent" });
   }
@@ -91,22 +89,13 @@ export async function POST(req: Request) {
   const registeredAtIso = u.created_at ?? new Date().toISOString();
   const registrationMethod = detectRegistrationMethod(u);
 
-  // Require profile row (created by auth trigger). FIRE Nepal ID may still be catching up —
-  // outbox will retry until fire_nepal_id is present; we never invent an ID.
-  if (!profileRow) {
-    console.info(
-      LOG_PREFIX,
-      JSON.stringify({ event: "skip_new_user", reason: "profile_not_ready", userId: u.id }),
-    );
-    // Still enqueue via background once — notify path will defer until ID exists if profile appears.
-  }
-
   console.info(
     LOG_PREFIX,
     JSON.stringify({
-      event: "signup_notify_queued",
+      event: "registration_notify_queued",
       userId: u.id,
       hasFireNepalId: Boolean(profileRow?.fire_nepal_id?.trim()),
+      emailVerified: Boolean(u.email_confirmed_at),
     }),
   );
 
@@ -119,6 +108,7 @@ export async function POST(req: Request) {
       admin,
       authUser: u,
       registrationMethod,
+      includeWelcome: true,
     });
   });
 
