@@ -30,7 +30,7 @@
     "db:verify:admin-content": "node scripts/verify-youtube-videos-crud.mjs && node scripts/verify-blog-posts-crud.mjs",
     "test:notification-nav": "npx tsx --test scripts/notification-nav.test.mjs",
     "test:reminders": "node --test scripts/reminders-pipeline.test.mjs && npx tsx --test scripts/reminder-edit-update.test.mjs",
-    "test:family-household": "npx tsx --test scripts/family-household-reminders.test.mjs",
+    "test:family-household": "npx tsx --test scripts/family-household-reminders.test.mjs scripts/elite-family-upgrade.test.mjs",
     "test:family-household-security": "node --test scripts/family-household-security.test.mjs",
     "db:apply:family-household": "node scripts/apply-family-household-migration.mjs",
     "db:verify:family-household": "node scripts/verify-family-household-schema.mjs",

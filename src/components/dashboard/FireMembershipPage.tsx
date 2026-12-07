@@ -30,7 +30,8 @@ import {
   Wallet,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useFireMembership } from "@/contexts/FireMembershipContext";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
@@ -767,11 +768,13 @@ export function FireMembershipPage() {
   const { membership, record, setTierDemo, syncServerEntitlement, pendingMembershipRequest } =
     useFireMembership();
   const { profile } = useCurrentUserProfile();
+  const searchParams = useSearchParams();
   const [confirmDowngrade, setConfirmDowngrade] = useState<FireMembershipTier | null>(null);
   const [billingInterval, setBillingInterval] = useState<BillingInterval>("yearly");
   const [paymentPlan, setPaymentPlan] = useState<MembershipRequestPlan | null>(null);
   const [paymentSuccess, setPaymentSuccess] = useState<MembershipPaymentSuccessPayload | null>(null);
   const founderCountdown = useFounderWindowCountdown();
+  const preselectedPlanHandled = useRef(false);
 
   // Display plan = stored user_profiles.membership_plan (matches Admin). Gates use accessPlan (`tier`).
   const displayPlan = membership.plan;
@@ -819,6 +822,17 @@ export function FireMembershipPage() {
     },
     [accessPlan, displayPlan, setTierDemo],
   );
+
+  // Deep-link from Family Workspace: /dashboard/membership?plan=elite#membership-plan-selection
+  useEffect(() => {
+    if (preselectedPlanHandled.current) return;
+    const raw = searchParams.get("plan")?.trim().toLowerCase();
+    if (raw !== "elite" && raw !== "premium") return;
+    preselectedPlanHandled.current = true;
+    const el = document.getElementById("membership-plan-selection");
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    onSelectTier(raw);
+  }, [searchParams, onSelectTier]);
 
   const fnId = profile?.fireNepalId || "Not assigned";
   const verified = user?.emailVerified === true;

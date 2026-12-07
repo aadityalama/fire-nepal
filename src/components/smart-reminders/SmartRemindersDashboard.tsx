@@ -17,6 +17,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { DashboardSectionHeader } from "@/components/DashboardSectionHeader";
+import { EliteUpgradeModal } from "@/components/family-household/EliteUpgradeModal";
 import { FamilyHouseholdWorkspace } from "@/components/family-household/FamilyHouseholdWorkspace";
 import { WealthDashboardShell } from "@/components/portfolio/WealthDashboardShell";
 import { AiReminderInsightsCard } from "@/components/smart-reminders/AiReminderInsightsCard";
@@ -26,9 +27,14 @@ import { priorityAccent } from "@/components/smart-reminders/priority-styles";
 import { ReminderCalendarCard } from "@/components/smart-reminders/ReminderCalendarCard";
 import { UpcomingBillsCard } from "@/components/smart-reminders/UpcomingBillsCard";
 import { UpcomingEducationCard } from "@/components/smart-reminders/UpcomingEducationCard";
+import { useFireMembership } from "@/contexts/FireMembershipContext";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { useSmartReminders } from "@/contexts/SmartRemindersContext";
 import { useFireTheme } from "@/contexts/FireThemeContext";
+import {
+  canOwnFamilyHousehold,
+  isFamilyEliteRequiredError,
+} from "@/lib/family-household/elite-upgrade";
 import { formatNextSendLabel, nextTheoreticalEmailUtc, type ScheduledReminderShape } from "@/lib/scheduled-reminders/schedule-logic";
 import { formatYmd } from "@/lib/smart-reminders/date-utils";
 import { getInAppNotificationHref } from "@/lib/smart-reminders/notification-nav";
@@ -115,6 +121,8 @@ export function SmartRemindersDashboard() {
   const { resolvedTheme } = useFireTheme();
   const light = resolvedTheme === "light";
   const { user } = useProductAuth();
+  const { membership } = useFireMembership();
+  const isEliteOwner = canOwnFamilyHousehold(membership.accessPlan);
   const router = useRouter();
   const searchParams = useSearchParams();
   const focusReminderId = searchParams.get("reminder");
@@ -143,6 +151,7 @@ export function SmartRemindersDashboard() {
   const [shareHouseholdId, setShareHouseholdId] = useState("");
   const [confirmExplicitShare, setConfirmExplicitShare] = useState(false);
   const [householdOptions, setHouseholdOptions] = useState<Array<{ id: string; name: string }>>([]);
+  const [eliteUpgradeOpen, setEliteUpgradeOpen] = useState(false);
   const isEditing = editingId != null;
 
   useEffect(() => {
@@ -225,7 +234,15 @@ export function SmartRemindersDashboard() {
       notes: form.notes?.trim() ? form.notes.trim() : "",
     };
     if (payload.sharedWithFamily) {
+      if (!householdOptions.length && !isEliteOwner) {
+        setEliteUpgradeOpen(true);
+        return;
+      }
       if (!shareHouseholdId) {
+        if (!isEliteOwner) {
+          setEliteUpgradeOpen(true);
+          return;
+        }
         toast.error("Select a household to share with, or turn off Share with family.");
         return;
       }
@@ -261,7 +278,12 @@ export function SmartRemindersDashboard() {
         });
         const shareJson = (await shareRes.json()) as { ok?: boolean; error?: string };
         if (!shareRes.ok || !shareJson.ok) {
-          toast.error(shareJson.error ?? "Reminder saved, but family share failed.");
+          const msg = shareJson.error ?? "Reminder saved, but family share failed.";
+          if (isFamilyEliteRequiredError(msg)) {
+            setEliteUpgradeOpen(true);
+          } else {
+            toast.error(msg);
+          }
         } else {
           toast.success("Shared with household", { description: "Only this reminder is visible to members." });
           closeSheet();
@@ -901,8 +923,13 @@ export function SmartRemindersDashboard() {
                     type="checkbox"
                     checked={form.sharedWithFamily}
                     onChange={(e) => {
-                      setForm((f) => ({ ...f, sharedWithFamily: e.target.checked }));
-                      if (!e.target.checked) setConfirmExplicitShare(false);
+                      const next = e.target.checked;
+                      if (next && !householdOptions.length && !isEliteOwner) {
+                        setEliteUpgradeOpen(true);
+                        return;
+                      }
+                      setForm((f) => ({ ...f, sharedWithFamily: next }));
+                      if (!next) setConfirmExplicitShare(false);
                     }}
                     className="h-4 w-4 accent-emerald-600"
                   />
@@ -980,6 +1007,8 @@ export function SmartRemindersDashboard() {
           </div>
         </div>
       ) : null}
+
+      <EliteUpgradeModal open={eliteUpgradeOpen} onClose={() => setEliteUpgradeOpen(false)} />
     </WealthDashboardShell>
   );
 }
