@@ -158,3 +158,12 @@ test("UI uses expandable cards and compact mobile nav", () => {
   assert.match(shell, /safe-area-inset-bottom/);
   assert.match(shell, /label: "Billing"/);
 });
+
+test("supabase health route reports booleans only (no secret leakage)", () => {
+  const src = read("app/api/health/supabase/route.ts");
+  assert.match(src, /supabaseConfigured/);
+  assert.match(src, /isSupabaseConfigured/);
+  assert.doesNotMatch(src, /SUPABASE_SERVICE_ROLE_KEY/);
+  assert.doesNotMatch(src, /process\.env\.NEXT_PUBLIC_SUPABASE_URL(?!\s*[),])/);
+  assert.match(src, /Never returns URL\/key values/);
+});
