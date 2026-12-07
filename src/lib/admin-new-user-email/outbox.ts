@@ -409,12 +409,22 @@ export async function enqueueRegistrationNotification(params: {
     if (error && isUniqueViolation(error)) {
       const again = await params.admin
         .from("admin_new_user_emails")
-        .select("id, delivery_status")
+        .select("id, delivery_status, provider_message, resend_id, email")
         .eq("user_id", userId)
         .eq("notification_type", params.notificationType)
         .maybeSingle();
-      if (again.data?.delivery_status === "sent") {
-        return { ok: true, skipped: true, reason: "already_sent", rowId: again.data.id };
+      if (again.data?.id) {
+        const reopenRace =
+          isMockOutboxDelivery(again.data) &&
+          (again.data.delivery_status === "sent" || again.data.delivery_status === "skipped") &&
+          canReopenMockForRealDelivery(
+            params.notificationType,
+            (again.data.email ?? email).trim().toLowerCase(),
+          );
+        if (again.data.delivery_status === "sent" && !reopenRace) {
+          return { ok: true, skipped: true, reason: "already_sent", rowId: again.data.id };
+        }
+        return { ok: true, rowId: again.data.id, reason: reopenRace ? "reopen_mock" : "already_enqueued" };
       }
       return { ok: true, skipped: true, reason: "already_enqueued", rowId: again.data?.id };
     }
