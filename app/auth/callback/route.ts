@@ -66,6 +66,7 @@ export async function GET(request: Request) {
 
   // After email confirmation, immediately release pending outbox rows (welcome + any deferred admin).
   // processExistingOnly: never create historical emails for ordinary login / existing IDs.
+  // Uses THIS request's origin so Preview verification releases Preview-deployed outbox code.
   try {
     const {
       data: { user },
@@ -78,6 +79,14 @@ export async function GET(request: Request) {
           (typeof meta.name === "string" && meta.name.trim()) ||
           (typeof meta.full_name === "string" && meta.full_name.trim()) ||
           "";
+        console.info(
+          "[auth] callback releasing registration outbox",
+          JSON.stringify({
+            userId: user.id,
+            origin: url.origin,
+            vercelEnv: process.env.VERCEL_ENV ?? "local",
+          }),
+        );
         scheduleAdminNotification(async () => {
           await sendAdminNewUserEmail({
             name,
@@ -88,6 +97,7 @@ export async function GET(request: Request) {
             authUser: user,
             includeWelcome: true,
             processExistingOnly: true,
+            skipIdWait: true,
           });
         });
       }

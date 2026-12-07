@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getRegistrationDeliveryDiagnostics } from "@/lib/admin-new-user-email/env";
 import {
   detectRegistrationMethod,
   scheduleAdminNotification,
@@ -11,14 +12,16 @@ export const runtime = "nodejs";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-type Body = { userId?: string };
+type Body = { userId?: string; reason?: string };
 
 const LOG_PREFIX = "[FIRE Nepal registration-notify]";
 
 /**
- * Called after Supabase signUp (and OTP verification) so emails never block registration.
+ * Called after Supabase signUp (and OTP / email verification) so emails never block registration.
  * Persists durable admin_new_member + user_welcome outbox rows, then delivers immediately
  * once FIRE Nepal ID is committed. Cron is fallback only for failed/interrupted sends.
+ *
+ * reason=email_verified → process existing outbox only (never invent historical emails on login).
  */
 export async function POST(req: Request) {
   if (!isSupabaseConfigured()) {
@@ -37,6 +40,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid userId." }, { status: 400 });
   }
 
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  const processExistingOnly = reason === "email_verified";
+
   const admin = createSupabaseServiceRoleClient();
   if (!admin) {
     return NextResponse.json({ error: "Server misconfigured." }, { status: 503 });
@@ -54,8 +60,9 @@ export async function POST(req: Request) {
   }
 
   // Supabase may return an existing user on repeated signUp (empty identities) — do not notify.
+  // Skip this gate for email_verified releases of already-enqueued outbox rows.
   const identities = Array.isArray(u.identities) ? u.identities : null;
-  if (identities && identities.length === 0) {
+  if (!processExistingOnly && identities && identities.length === 0) {
     console.info(
       LOG_PREFIX,
       JSON.stringify({ event: "skip_new_user", reason: "existing_user_signup_attempt", userId: u.id }),
@@ -78,6 +85,7 @@ export async function POST(req: Request) {
   const name = profileRow?.full_name?.trim() || metaName || "";
   const registeredAtIso = u.created_at ?? new Date().toISOString();
   const registrationMethod = detectRegistrationMethod(u);
+  const diagnostics = getRegistrationDeliveryDiagnostics();
 
   console.info(
     LOG_PREFIX,
@@ -87,6 +95,9 @@ export async function POST(req: Request) {
       hasFireNepalId: Boolean(profileRow?.fire_nepal_id?.trim()),
       emailVerified: Boolean(u.email_confirmed_at),
       mode: "immediate",
+      reason: reason || "signup",
+      processExistingOnly,
+      delivery: diagnostics,
     }),
   );
 
@@ -101,8 +112,17 @@ export async function POST(req: Request) {
       authUser: u,
       registrationMethod,
       includeWelcome: true,
+      processExistingOnly,
+      // Post-verify: skip the FIRE Nepal ID wait loop — ID already exists for recovery/release.
+      skipIdWait: processExistingOnly,
     });
   });
 
-  return NextResponse.json({ ok: true, mode: "immediate" });
+  return NextResponse.json({
+    ok: true,
+    mode: "immediate",
+    reason: reason || "signup",
+    processExistingOnly,
+    delivery: diagnostics,
+  });
 }

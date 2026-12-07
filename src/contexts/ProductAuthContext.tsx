@@ -17,7 +17,7 @@ import {
 import { canCallProtectedUserApis, isAuthSurfacePath, sessionFromSignInIsReady } from "@/lib/auth-session-gate";
 import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
 import { uploadProfileAvatar } from "@/lib/profile-avatar-upload-client";
-import { getPublicSiteOrigin } from "@/lib/public-site-url";
+import { getAuthRuntimeOrigin, getPublicSiteOrigin } from "@/lib/public-site-url";
 import {
   clearSupabaseAuthTokenCookiesInBrowser,
   consumeAuthCookieWriteRejection,
@@ -495,7 +495,8 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
     if (isSupabaseConfigured()) {
       try {
         const sb = getSupabaseBrowserClient();
-        const origin = typeof window !== "undefined" ? window.location.origin : "";
+        // Preview must keep auth redirects on this deployment (not Production SITE_URL).
+        const origin = getAuthRuntimeOrigin();
         // Never put Base64 / data URLs into auth metadata (cookie overflow risk).
         // Pending photo is optimized WebP in sessionStorage only — never cookies / JWT.
         // Quota failures must not block account creation.
@@ -508,7 +509,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           email: trimmed,
           password,
           options: {
-            emailRedirectTo: `${origin}/auth/callback`,
+            emailRedirectTo: origin ? `${origin}/auth/callback` : undefined,
             data: {
               name: name.trim(),
             },
@@ -520,7 +521,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
         const identities = data.user?.identities;
         const isExistingUserSignupAttempt = Array.isArray(identities) && identities.length === 0;
         if (data.user && !isExistingUserSignupAttempt) {
-          const notifyOrigin = getPublicSiteOrigin() || (typeof window !== "undefined" ? window.location.origin : "");
+          const notifyOrigin = getAuthRuntimeOrigin();
           if (notifyOrigin) {
             void fetch(`${notifyOrigin}/api/admin-notifications/new-user`, {
               method: "POST",
@@ -621,13 +622,14 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
           }
         }
         // Release pending welcome (and any deferred admin) immediately after OTP verify.
-        const notifyOrigin = getPublicSiteOrigin() || (typeof window !== "undefined" ? window.location.origin : "");
+        // Must hit THIS deployment's API (Preview), not Production via NEXT_PUBLIC_SITE_URL.
+        const notifyOrigin = getAuthRuntimeOrigin();
         if (notifyOrigin) {
           void fetch(`${notifyOrigin}/api/admin-notifications/new-user`, {
             method: "POST",
             credentials: "include",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ userId: data.user.id }),
+            body: JSON.stringify({ userId: data.user.id, reason: "email_verified" }),
           }).catch((e) => console.error("[auth] post-verify registration notify:", e));
         }
         return { ok: true as const };
@@ -659,11 +661,11 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
     if (isSupabaseConfigured()) {
       try {
         const sb = getSupabaseBrowserClient();
-        const origin = getPublicSiteOrigin();
+        const origin = getAuthRuntimeOrigin() || getPublicSiteOrigin();
         const { error } = await sb.auth.resend({
           type: "signup",
           email: trimmed,
-          options: { emailRedirectTo: `${origin}/auth/callback` },
+          options: { emailRedirectTo: origin ? `${origin}/auth/callback` : undefined },
         });
         if (error) return { ok: false as const, error: error.message };
         return {

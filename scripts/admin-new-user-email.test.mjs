@@ -17,7 +17,10 @@ import {
   resolveAdminNewUserLogoUrl,
 } from "../src/lib/admin-new-user-email/email-templates.ts";
 import {
+  getRegistrationDeliveryDiagnostics,
   isAdminNotificationProductionEnv,
+  isRealOrTestDeliveryMode,
+  readEmailEnv,
   resolveAdminNotificationDelivery,
   resolveWelcomeNotificationDelivery,
 } from "../src/lib/admin-new-user-email/env.ts";
@@ -29,7 +32,14 @@ import {
   welcomeAppUrl,
 } from "../src/lib/admin-new-user-email/welcome-email-templates.ts";
 import { registrationNotificationIdempotencyKey } from "../src/lib/admin-new-user-email/notification-types.ts";
-import { isEligibleForRegistrationEnqueue } from "../src/lib/admin-new-user-email/outbox.ts";
+import {
+  isEligibleForRegistrationEnqueue,
+  isMockOutboxDelivery,
+} from "../src/lib/admin-new-user-email/outbox.ts";
+import {
+  getAuthRuntimeOrigin,
+  getSiteOriginForServerAuthRedirect,
+} from "../src/lib/public-site-url.ts";
 
 const SAMPLE_STATS = {
   totalRegisteredMembers: 120,
@@ -190,6 +200,7 @@ test("preview environments never use production admin inbox; welcome uses mock/t
     ADMIN_NOTIFICATION_TEST_EMAIL: process.env.ADMIN_NOTIFICATION_TEST_EMAIL,
     USER_WELCOME_TEST_EMAIL: process.env.USER_WELCOME_TEST_EMAIL,
     ADMIN_NOTIFICATION_FORCE_PRODUCTION: process.env.ADMIN_NOTIFICATION_FORCE_PRODUCTION,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
   };
 
   try {
@@ -201,23 +212,76 @@ test("preview environments never use production admin inbox; welcome uses mock/t
     assert.equal(isAdminNotificationProductionEnv(), false);
     assert.equal(resolveAdminNotificationDelivery().mode, "mock");
     assert.equal(resolveWelcomeNotificationDelivery("member@example.com").mode, "mock");
+    assert.equal(isRealOrTestDeliveryMode("mock"), false);
 
+    process.env.ADMIN_NOTIFICATION_TEST_EMAIL = "admin-test@example.com";
     process.env.USER_WELCOME_TEST_EMAIL = "welcome-test@example.com";
+    const adminTest = resolveAdminNotificationDelivery();
+    assert.equal(adminTest.mode, "test");
+    assert.equal(adminTest.to, "admin-test@example.com");
     const welcomeTest = resolveWelcomeNotificationDelivery("member@example.com");
     assert.equal(welcomeTest.mode, "test");
     assert.equal(welcomeTest.to, "welcome-test@example.com");
+    assert.equal(isRealOrTestDeliveryMode(adminTest.mode), true);
+
+    // Quoted Vercel values must still resolve to test delivery.
+    process.env.ADMIN_NOTIFICATION_TEST_EMAIL = '"quoted-admin@example.com"';
+    process.env.USER_WELCOME_TEST_EMAIL = "'quoted-welcome@example.com'";
+    assert.equal(readEmailEnv("ADMIN_NOTIFICATION_TEST_EMAIL"), "quoted-admin@example.com");
+    assert.equal(resolveAdminNotificationDelivery().to, "quoted-admin@example.com");
+    assert.equal(resolveWelcomeNotificationDelivery("member@example.com").to, "quoted-welcome@example.com");
+
+    const diag = getRegistrationDeliveryDiagnostics();
+    assert.equal(diag.vercelEnv, "preview");
+    assert.equal(diag.hasAdminTestEmail, true);
+    assert.equal(diag.hasWelcomeTestEmail, true);
+    assert.equal(diag.adminMode, "test");
+    assert.doesNotMatch(JSON.stringify(diag), /@/);
 
     process.env.VERCEL_ENV = "production";
     delete process.env.USER_WELCOME_TEST_EMAIL;
+    delete process.env.ADMIN_NOTIFICATION_TEST_EMAIL;
     const welcomeProd = resolveWelcomeNotificationDelivery("member@example.com");
     assert.equal(welcomeProd.mode, "production");
     assert.equal(welcomeProd.to, "member@example.com");
+    const adminProd = resolveAdminNotificationDelivery();
+    assert.equal(adminProd.mode, "production");
+    assert.equal(adminProd.to, "prod-admin@example.com");
   } finally {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
   }
+});
+
+test("Preview auth origin prefers runtime host over NEXT_PUBLIC_SITE_URL", () => {
+  const prev = {
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
+  };
+  try {
+    process.env.VERCEL_ENV = "preview";
+    process.env.NEXT_PUBLIC_SITE_URL = "https://www.firenepal.com";
+    const req = new Request("https://fire-nepal-git-cursor-admin-preview.vercel.app/auth/callback?code=x");
+    assert.equal(
+      getSiteOriginForServerAuthRedirect(req),
+      "https://fire-nepal-git-cursor-admin-preview.vercel.app",
+    );
+    // Server/node path without window falls back to SITE_URL.
+    assert.equal(getAuthRuntimeOrigin(), "https://www.firenepal.com");
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("isMockOutboxDelivery detects mock markers", () => {
+  assert.equal(isMockOutboxDelivery({ provider_message: "mock:non_production_env:preview", resend_id: "mock_admin_53799b01" }), true);
+  assert.equal(isMockOutboxDelivery({ provider_message: "sent via resend", resend_id: "re_123" }), false);
+  assert.equal(isMockOutboxDelivery({ provider_message: "awaiting_email_verification", resend_id: null }), false);
 });
 
 function mockOutboxAdmin({
@@ -821,7 +885,7 @@ test("immediate dual send reports sub-5s latency once FIRE Nepal ID exists", asy
   }
 });
 
-test("preview env mocks both notification channels", async () => {
+test("preview env mocks both notification channels as skipped (not real sent)", async () => {
   const {
     __resetAdminNewUserEmailDedupeForTests,
     sendAdminNewUserEmail,
@@ -831,10 +895,12 @@ test("preview env mocks both notification channels", async () => {
   const prevKey = process.env.RESEND_API_KEY;
   const prevAdmin = process.env.ADMIN_NOTIFICATION_EMAIL;
   const prevTest = process.env.ADMIN_NOTIFICATION_TEST_EMAIL;
+  const prevWelcomeTest = process.env.USER_WELCOME_TEST_EMAIL;
   const prevVercel = process.env.VERCEL_ENV;
   process.env.RESEND_API_KEY = "test-resend-key";
   process.env.ADMIN_NOTIFICATION_EMAIL = "prod-admin@example.com";
   delete process.env.ADMIN_NOTIFICATION_TEST_EMAIL;
+  delete process.env.USER_WELCOME_TEST_EMAIL;
   process.env.VERCEL_ENV = "preview";
 
   let sendCount = 0;
@@ -849,7 +915,7 @@ test("preview env mocks both notification channels", async () => {
   };
 
   try {
-    const { admin } = mockOutboxAdmin({ emailConfirmed: true });
+    const { admin, rows } = mockOutboxAdmin({ emailConfirmed: true });
     const result = await sendAdminNewUserEmail({
       name: "Test User",
       email: "new@example.com",
@@ -861,6 +927,10 @@ test("preview env mocks both notification channels", async () => {
     assert.equal(result.reason, "mocked");
     assert.equal(result.welcome?.reason, "mocked");
     assert.equal(sendCount, 0);
+    assert.equal(rows.get("admin_new_member")?.delivery_status, "skipped");
+    assert.equal(rows.get("user_welcome")?.delivery_status, "skipped");
+    assert.match(String(rows.get("admin_new_member")?.provider_message ?? ""), /^mock:/);
+    assert.match(String(rows.get("admin_new_member")?.resend_id ?? ""), /^mock_/);
   } finally {
     globalThis.fetch = originalFetch;
     __resetAdminNewUserEmailDedupeForTests();
@@ -870,7 +940,243 @@ test("preview env mocks both notification channels", async () => {
     else process.env.ADMIN_NOTIFICATION_EMAIL = prevAdmin;
     if (prevTest === undefined) delete process.env.ADMIN_NOTIFICATION_TEST_EMAIL;
     else process.env.ADMIN_NOTIFICATION_TEST_EMAIL = prevTest;
+    if (prevWelcomeTest === undefined) delete process.env.USER_WELCOME_TEST_EMAIL;
+    else process.env.USER_WELCOME_TEST_EMAIL = prevWelcomeTest;
     if (prevVercel === undefined) delete process.env.VERCEL_ENV;
     else process.env.VERCEL_ENV = prevVercel;
+  }
+});
+
+test("preview with authorized test recipients uses real Resend acceptance", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    ADMIN_NOTIFICATION_TEST_EMAIL: process.env.ADMIN_NOTIFICATION_TEST_EMAIL,
+    USER_WELCOME_TEST_EMAIL: process.env.USER_WELCOME_TEST_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "prod-admin@example.com";
+  process.env.ADMIN_NOTIFICATION_TEST_EMAIL = "admin-test@example.com";
+  process.env.USER_WELCOME_TEST_EMAIL = "welcome-test@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "preview";
+
+  let sendCount = 0;
+  /** @type {any[]} */
+  const payloads = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      payloads.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify({ id: `re_accept_${sendCount}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin, rows } = mockOutboxAdmin({ emailConfirmed: true });
+    const result = await sendAdminNewUserEmail({
+      name: "Test User",
+      email: "new@example.com",
+      userId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      registeredAtIso: "2026-08-21T06:00:00.000Z",
+      admin,
+      skipIdWait: true,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(sendCount, 2, "admin + welcome both accepted by Resend in preview test mode");
+    assert.deepEqual(payloads[0].to, ["admin-test@example.com"]);
+    assert.deepEqual(payloads[1].to, ["welcome-test@example.com"]);
+    assert.equal(rows.get("admin_new_member")?.delivery_status, "sent");
+    assert.equal(rows.get("admin_new_member")?.resend_id, "re_accept_1");
+    assert.doesNotMatch(String(rows.get("admin_new_member")?.provider_message ?? ""), /^mock:/);
+    assert.equal(rows.get("user_welcome")?.delivery_status, "sent");
+    assert.equal(rows.get("user_welcome")?.resend_id, "re_accept_2");
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("mock-sent admin row reopens for Resend once Preview test inbox is configured", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    ADMIN_NOTIFICATION_TEST_EMAIL: process.env.ADMIN_NOTIFICATION_TEST_EMAIL,
+    USER_WELCOME_TEST_EMAIL: process.env.USER_WELCOME_TEST_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "prod-admin@example.com";
+  process.env.ADMIN_NOTIFICATION_TEST_EMAIL = "admin-test@example.com";
+  process.env.USER_WELCOME_TEST_EMAIL = "welcome-test@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "preview";
+
+  let sendCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      return new Response(JSON.stringify({ id: `re_reopen_${sendCount}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin, rows, userId } = mockOutboxAdmin({ alreadySentAdmin: true, emailConfirmed: true });
+    // Simulate the FN-2026-000240 mock marker that previously blocked real delivery.
+    Object.assign(rows.get("admin_new_member"), {
+      delivery_status: "sent",
+      provider_message: "mock:non_production_env:preview",
+      resend_id: "mock_admin_53799b01",
+    });
+    rows.set("user_welcome", {
+      id: "row-welcome",
+      user_id: userId,
+      email: "new@example.com",
+      delivery_status: "pending",
+      attempt_count: 0,
+      max_attempts: 5,
+      idempotency_key: "user-welcome:" + userId,
+      fire_nepal_id: "FN-2026-000099",
+      registration_method: "Email / Password",
+      notification_type: "user_welcome",
+      next_retry_at: new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString(),
+      subject: null,
+      provider_message: "awaiting_email_verification",
+      resend_id: null,
+    });
+
+    const result = await sendAdminNewUserEmail({
+      name: "Test User",
+      email: "new@example.com",
+      userId,
+      registeredAtIso: "2026-08-21T06:00:00.000Z",
+      admin,
+      processExistingOnly: true,
+      skipIdWait: true,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(sendCount, 2, "mock reopen + verified welcome both hit Resend");
+    assert.equal(rows.get("admin_new_member")?.delivery_status, "sent");
+    assert.equal(rows.get("admin_new_member")?.resend_id, "re_reopen_1");
+    assert.doesNotMatch(String(rows.get("admin_new_member")?.resend_id ?? ""), /^mock_/);
+    assert.equal(rows.get("user_welcome")?.delivery_status, "sent");
+    assert.equal(rows.get("user_welcome")?.resend_id, "re_reopen_2");
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("verified callback release sends pending welcome immediately without waiting retry window", async () => {
+  const {
+    __resetAdminNewUserEmailDedupeForTests,
+    sendAdminNewUserEmail,
+  } = await import("../src/lib/admin-notifications.ts");
+  __resetAdminNewUserEmailDedupeForTests();
+
+  const prev = {
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    ADMIN_NOTIFICATION_EMAIL: process.env.ADMIN_NOTIFICATION_EMAIL,
+    RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+  };
+  process.env.RESEND_API_KEY = "test-resend-key";
+  process.env.ADMIN_NOTIFICATION_EMAIL = "admin@example.com";
+  process.env.RESEND_FROM_EMAIL = "FIRE Nepal <onboarding@firenepal.com>";
+  process.env.VERCEL_ENV = "production";
+
+  let sendCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input.url ?? input);
+    if (url.includes("api.resend.com/emails")) {
+      sendCount += 1;
+      return new Response(JSON.stringify({ id: `re_verify_${sendCount}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const { admin, rows, inserts, userId } = mockOutboxAdmin({ alreadySentAdmin: true, emailConfirmed: true });
+    rows.set("user_welcome", {
+      id: "row-welcome",
+      user_id: userId,
+      email: "new@example.com",
+      delivery_status: "pending",
+      attempt_count: 0,
+      max_attempts: 5,
+      idempotency_key: "user-welcome:" + userId,
+      fire_nepal_id: "FN-2026-000240",
+      registration_method: "Email / Password",
+      notification_type: "user_welcome",
+      next_retry_at: "2026-12-07T11:47:57.027Z",
+      subject: null,
+      provider_message: "awaiting_email_verification",
+      resend_id: null,
+    });
+
+    const result = await sendAdminNewUserEmail({
+      name: "Test User",
+      email: "new@example.com",
+      userId,
+      registeredAtIso: "2026-08-21T06:00:00.000Z",
+      admin,
+      processExistingOnly: true,
+      skipIdWait: true,
+    });
+
+    assert.equal(inserts.length, 0, "login/verify release must not invent historical rows");
+    assert.equal(result.skipped, true);
+    assert.equal(result.reason, "already_sent");
+    assert.equal(result.welcome?.ok, true);
+    assert.equal(sendCount, 1, "only welcome should send; admin already real-sent");
+    assert.equal(rows.get("user_welcome")?.delivery_status, "sent");
+    assert.equal(rows.get("user_welcome")?.resend_id, "re_verify_1");
+  } finally {
+    globalThis.fetch = originalFetch;
+    __resetAdminNewUserEmailDedupeForTests();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });

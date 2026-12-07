@@ -10,6 +10,8 @@ import {
   resolveAdminNewUserLogoUrl,
 } from "@/lib/admin-new-user-email/email-templates";
 import {
+  getRegistrationDeliveryDiagnostics,
+  isRealOrTestDeliveryMode,
   resolveAdminNotificationDelivery,
   resolveWelcomeNotificationDelivery,
 } from "@/lib/admin-new-user-email/env";
@@ -83,6 +85,26 @@ function isOutboxSchemaUnavailable(err: { code?: string; message?: string } | nu
     msg.includes("delivery_status") ||
     (msg.includes("column") && msg.includes("does not exist"))
   );
+}
+
+/** Preview mock markers — must never block later real/test Resend delivery. */
+export function isMockOutboxDelivery(row: {
+  provider_message?: string | null;
+  resend_id?: string | null;
+}): boolean {
+  const msg = (row.provider_message ?? "").trim();
+  const rid = (row.resend_id ?? "").trim();
+  return msg.startsWith("mock:") || rid.startsWith("mock_");
+}
+
+function canReopenMockForRealDelivery(
+  notificationType: RegistrationNotificationType,
+  memberEmail: string,
+): boolean {
+  if (notificationType === "admin_new_member") {
+    return isRealOrTestDeliveryMode(resolveAdminNotificationDelivery().mode);
+  }
+  return isRealOrTestDeliveryMode(resolveWelcomeNotificationDelivery(memberEmail).mode);
 }
 
 /** @deprecated Prefer registrationNotificationIdempotencyKey("admin_new_member", userId). */
@@ -291,7 +313,7 @@ export async function enqueueRegistrationNotification(params: {
   try {
     const existing = await params.admin
       .from("admin_new_user_emails")
-      .select("id, delivery_status, attempt_count, max_attempts, notification_type")
+      .select("id, delivery_status, attempt_count, max_attempts, notification_type, provider_message, resend_id, email")
       .eq("user_id", userId)
       .eq("notification_type", params.notificationType)
       .maybeSingle();
@@ -301,14 +323,18 @@ export async function enqueueRegistrationNotification(params: {
       if (isOutboxSchemaUnavailable(existing.error) && params.notificationType === "admin_new_member") {
         const legacy = await params.admin
           .from("admin_new_user_emails")
-          .select("id, delivery_status")
+          .select("id, delivery_status, provider_message, resend_id, email")
           .eq("user_id", userId)
           .maybeSingle();
         if (legacy.error && isOutboxSchemaUnavailable(legacy.error)) {
           return { ok: false, reason: "outbox_unavailable" };
         }
         if (legacy.data?.id) {
-          if (legacy.data.delivery_status === "sent") {
+          const reopenLegacy =
+            isMockOutboxDelivery(legacy.data) &&
+            (legacy.data.delivery_status === "sent" || legacy.data.delivery_status === "skipped") &&
+            canReopenMockForRealDelivery("admin_new_member", (legacy.data.email ?? email).trim().toLowerCase());
+          if (legacy.data.delivery_status === "sent" && !reopenLegacy) {
             return { ok: true, skipped: true, reason: "already_sent", rowId: legacy.data.id };
           }
           return { ok: true, rowId: legacy.data.id };
@@ -329,10 +355,17 @@ export async function enqueueRegistrationNotification(params: {
     }
 
     if (existing.data?.id) {
-      if (existing.data.delivery_status === "sent") {
+      const reopenExisting =
+        isMockOutboxDelivery(existing.data) &&
+        (existing.data.delivery_status === "sent" || existing.data.delivery_status === "skipped") &&
+        canReopenMockForRealDelivery(
+          params.notificationType,
+          (existing.data.email ?? email).trim().toLowerCase(),
+        );
+      if (existing.data.delivery_status === "sent" && !reopenExisting) {
         return { ok: true, skipped: true, reason: "already_sent", rowId: existing.data.id };
       }
-      if (existing.data.delivery_status === "skipped") {
+      if (existing.data.delivery_status === "skipped" && !reopenExisting) {
         return { ok: true, skipped: true, reason: "already_skipped", rowId: existing.data.id };
       }
       return { ok: true, rowId: existing.data.id };
@@ -444,15 +477,49 @@ export async function processRegistrationOutboxRow(params: {
   const notificationType: RegistrationNotificationType =
     row.notification_type === "user_welcome" ? "user_welcome" : "admin_new_member";
 
-  if (row.delivery_status === "sent") return { ok: true, skipped: true, reason: "already_sent" };
-  if (row.delivery_status === "skipped") return { ok: true, skipped: true, reason: "already_skipped" };
-
   const userId = row.user_id;
+  const memberEmailForRouting = (row.email ?? "").trim().toLowerCase();
+  const mockRow = isMockOutboxDelivery(row);
+  const reopenMock =
+    mockRow &&
+    (row.delivery_status === "sent" || row.delivery_status === "skipped") &&
+    canReopenMockForRealDelivery(notificationType, memberEmailForRouting);
+
+  if (row.delivery_status === "sent" && !reopenMock) {
+    return { ok: true, skipped: true, reason: "already_sent" };
+  }
+  if (row.delivery_status === "skipped" && !reopenMock) {
+    return { ok: true, skipped: true, reason: "already_skipped" };
+  }
+
   const key = inflightKey(notificationType, userId);
   if (inflightKeys.has(key)) return { ok: true, skipped: true, reason: "inflight" };
   inflightKeys.add(key);
 
   try {
+    if (reopenMock) {
+      await markOutbox(
+        admin,
+        rowId,
+        {
+          delivery_status: "pending",
+          provider_message: "reopen_after_mock",
+          resend_id: null,
+          attempt_count: 0,
+          next_retry_at: new Date().toISOString(),
+        },
+        { touchSentAt: false },
+      );
+      row.delivery_status = "pending";
+      row.attempt_count = 0;
+      row.provider_message = "reopen_after_mock";
+      row.resend_id = null;
+      console.info(
+        LOG_PREFIX,
+        JSON.stringify({ event: "reopen_mock_outbox_row", userId, type: notificationType, rowId }),
+      );
+    }
+
     let authUser = params.authUser ?? null;
     if (!authUser) {
       try {
@@ -683,8 +750,9 @@ async function sendAdminOutbox(args: {
   });
 
   if (delivery.mode === "mock") {
+    // Never mark mock as real "sent" — that would suppress later Production/test Resend.
     await markOutbox(args.admin, args.rowId, {
-      delivery_status: "sent",
+      delivery_status: "skipped",
       subject: tpl.subject,
       provider_message: `mock:${delivery.reason}`,
       resend_id: `mock_admin_${args.userId.slice(0, 8)}`,
@@ -692,9 +760,29 @@ async function sendAdminOutbox(args: {
       registration_method: args.registrationMethod,
       next_retry_at: null,
     });
-    console.info(LOG_PREFIX, JSON.stringify({ event: "admin_email_mocked", userId: args.userId, reason: delivery.reason }));
+    console.info(
+      LOG_PREFIX,
+      JSON.stringify({
+        event: "admin_email_mocked",
+        userId: args.userId,
+        reason: delivery.reason,
+        diagnostics: getRegistrationDeliveryDiagnostics(),
+      }),
+    );
     return { ok: true, skipped: true, reason: "mocked" };
   }
+
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "admin_delivery_mode",
+      userId: args.userId,
+      mode: delivery.mode,
+      vercelEnv: getRegistrationDeliveryDiagnostics().vercelEnv,
+      hasAdminTestEmail: getRegistrationDeliveryDiagnostics().hasAdminTestEmail,
+      hasResendApiKey: getRegistrationDeliveryDiagnostics().hasResendApiKey,
+    }),
+  );
 
   if (!isResendApiKeyConfigured()) {
     await markOutbox(args.admin, args.rowId, {
@@ -809,7 +897,7 @@ async function sendWelcomeOutbox(args: {
 
   if (delivery.mode === "mock") {
     await markOutbox(args.admin, args.rowId, {
-      delivery_status: "sent",
+      delivery_status: "skipped",
       subject: tpl.subject,
       provider_message: `mock:${delivery.reason}`,
       resend_id: `mock_welcome_${args.userId.slice(0, 8)}`,
@@ -817,9 +905,29 @@ async function sendWelcomeOutbox(args: {
       registration_method: args.registrationMethod,
       next_retry_at: null,
     });
-    console.info(LOG_PREFIX, JSON.stringify({ event: "welcome_email_mocked", userId: args.userId, reason: delivery.reason }));
+    console.info(
+      LOG_PREFIX,
+      JSON.stringify({
+        event: "welcome_email_mocked",
+        userId: args.userId,
+        reason: delivery.reason,
+        diagnostics: getRegistrationDeliveryDiagnostics(),
+      }),
+    );
     return { ok: true, skipped: true, reason: "mocked" };
   }
+
+  console.info(
+    LOG_PREFIX,
+    JSON.stringify({
+      event: "welcome_delivery_mode",
+      userId: args.userId,
+      mode: delivery.mode,
+      vercelEnv: getRegistrationDeliveryDiagnostics().vercelEnv,
+      hasWelcomeTestEmail: getRegistrationDeliveryDiagnostics().hasWelcomeTestEmail,
+      hasResendApiKey: getRegistrationDeliveryDiagnostics().hasResendApiKey,
+    }),
+  );
 
   if (!isResendApiKeyConfigured()) {
     await markOutbox(args.admin, args.rowId, {
@@ -956,13 +1064,13 @@ export async function notifyRegistrationEmails(params: {
   if (params.processExistingOnly) {
     const existingAdmin = await params.admin
       .from("admin_new_user_emails")
-      .select("id, delivery_status")
+      .select("id, delivery_status, provider_message, resend_id, email")
       .eq("user_id", userId)
       .eq("notification_type", "admin_new_member")
       .maybeSingle();
     const existingWelcome = await params.admin
       .from("admin_new_user_emails")
-      .select("id, delivery_status")
+      .select("id, delivery_status, provider_message, resend_id, email")
       .eq("user_id", userId)
       .eq("notification_type", "user_welcome")
       .maybeSingle();
@@ -971,12 +1079,30 @@ export async function notifyRegistrationEmails(params: {
       return { ok: false, reason: "outbox_unavailable" };
     }
 
-    adminEnq = existingAdmin.data?.id
-      ? { ok: true, rowId: existingAdmin.data.id, skipped: existingAdmin.data.delivery_status === "sent", reason: existingAdmin.data.delivery_status === "sent" ? "already_sent" : undefined }
-      : { ok: true, skipped: true, reason: "no_outbox_row" };
-    welcomeEnq = existingWelcome.data?.id
-      ? { ok: true, rowId: existingWelcome.data.id, skipped: existingWelcome.data.delivery_status === "sent", reason: existingWelcome.data.delivery_status === "sent" ? "already_sent" : undefined }
-      : { ok: true, skipped: true, reason: "no_outbox_row" };
+    const classifyExisting = (
+      row: {
+        id: string;
+        delivery_status?: string | null;
+        provider_message?: string | null;
+        resend_id?: string | null;
+        email?: string | null;
+      } | null,
+      notificationType: RegistrationNotificationType,
+    ): { ok: boolean; rowId?: string; skipped?: boolean; reason?: string } => {
+      if (!row?.id) return { ok: true, skipped: true, reason: "no_outbox_row" };
+      const mock = isMockOutboxDelivery(row);
+      const reopen =
+        mock &&
+        (row.delivery_status === "sent" || row.delivery_status === "skipped") &&
+        canReopenMockForRealDelivery(notificationType, (row.email ?? email).trim().toLowerCase());
+      if (row.delivery_status === "sent" && !reopen) {
+        return { ok: true, rowId: row.id, skipped: true, reason: "already_sent" };
+      }
+      return { ok: true, rowId: row.id, skipped: false };
+    };
+
+    adminEnq = classifyExisting(existingAdmin.data, "admin_new_member");
+    welcomeEnq = classifyExisting(existingWelcome.data, "user_welcome");
   } else {
     adminEnq = await enqueueRegistrationNotification({
       ...shared,
