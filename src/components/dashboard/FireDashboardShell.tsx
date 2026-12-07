@@ -12,6 +12,7 @@ import {
   Lock,
   PanelLeft,
   PanelLeftClose,
+  Receipt,
   Settings2,
   Shield,
   Sparkles,
@@ -39,6 +40,7 @@ const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/dashboard/security", label: "Security", icon: Shield },
   { href: "/dashboard/membership", label: "Plans & Billing", icon: CreditCard },
   { href: "/dashboard/membership", label: "Membership", icon: BadgeCheck },
+  { href: "/dashboard/subscription-billing", label: "Subscription & Billing", icon: Receipt },
   { href: "/dashboard/settings", label: "Settings", icon: Settings2 },
 ];
 
@@ -69,6 +71,7 @@ function DashboardMembershipUpsell() {
   const { resolvedTheme } = useFireTheme();
   const light = resolvedTheme === "light";
   if (pathname?.startsWith("/dashboard/membership")) return null;
+  if (pathname?.startsWith("/dashboard/subscription-billing")) return null;
   if (pathname?.startsWith("/dashboard/ai-coach")) return null;
 
   if (pendingMembershipRequest && !hasActivePaidMembership(record)) {
