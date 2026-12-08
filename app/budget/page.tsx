@@ -26,6 +26,7 @@ import { BudgetDetailsSheet, getBudgetStatus } from "@/components/budget/BudgetD
 import { DashboardSectionHeader } from "@/components/DashboardSectionHeader";
 import { FinanceCategoryPicker } from "@/components/finance/FinanceCategoryPicker";
 import { createBudgetRecord, deleteBudgetRecord, fetchBudgetRecords, updateBudgetRecord } from "@/lib/budget/budget-api";
+import { computeBudgetPlannerMonthlyTotal } from "@/lib/budget/monthly-total";
 import {
   BUDGET_NOTES_MAX_LENGTH,
   BUDGET_NOTIFICATION_OPTIONS,
@@ -1003,7 +1004,9 @@ export default function BudgetWorkspacePage() {
   }, []);
 
   const totals = useMemo(() => {
-    const totalBudget = budgets.reduce((sum, item) => sum + periodAmount(item.monthlyBudgetNpr, period), 0);
+    // Monthly view uses the shared SoT helper so Emergency Fund Full Lifestyle stays aligned.
+    const monthlyTotal = computeBudgetPlannerMonthlyTotal(budgets);
+    const totalBudget = period === "Yearly" ? monthlyTotal * 12 : monthlyTotal;
     const totalSpent = budgets.reduce((sum, item) => sum + periodAmount(item.monthlySpentNpr, period), 0);
     const remaining = Math.max(0, totalBudget - totalSpent);
     return { totalBudget, totalSpent, remaining };
