@@ -58,13 +58,20 @@ test("Supabase recovery HTML includes token, CTA, expiry, warning, branding", ()
   assert.match(html, /\{\{\s*\.Token\s*\}\}/);
   assert.match(html, /\{\{\s*\.ConfirmationURL\s*\}\}/);
   assert.match(html, /Password Reset Request/);
-  assert.match(html, /Reset Password/);
+  assert.match(html, /Reset My Password/);
   assert.match(html, /Security warning/i);
+  assert.match(html, /Never share this OTP/i);
   assert.match(html, new RegExp(`${PASSWORD_RECOVERY_OTP_TARGET_MINUTES} minutes`));
   assert.match(html, /FIRE Nepal/);
+  assert.match(html, /Financial Independence • Retire Early/);
   assert.match(html, /email-logo\.png/);
+  assert.match(html, /\{\{\s*if \.Data\.name\s*\}\}/);
+  assert.match(html, /\{\{\s*\.Data\.name\s*\}\}/);
+  assert.match(html, /\{\{\s*else if \.Data\.full_name\s*\}\}/);
+  assert.match(html, /Namaste!/);
   // Must not embed a sample OTP in the GoTrue template.
   assert.doesNotMatch(html, />\d{6}</);
+  assert.doesNotMatch(html, /undefined|null|\[User/i);
 });
 
 test("Supabase recovery text includes token + confirmation URL placeholders", () => {
@@ -72,6 +79,20 @@ test("Supabase recovery text includes token + confirmation URL placeholders", ()
   assert.equal(SUPABASE_RECOVERY_EMAIL_SUBJECT.includes("FIRE Nepal"), true);
   assert.match(text, /\{\{\s*\.Token\s*\}\}/);
   assert.match(text, /\{\{\s*\.ConfirmationURL\s*\}\}/);
+  assert.match(text, /Namaste/);
+});
+
+test("docs recovery HTML template stays paste-ready for Supabase", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const html = await readFile(new URL("../docs/email-templates/supabase-password-recovery.html", import.meta.url), "utf8");
+  assert.match(html, /Subject: Reset your FIRE Nepal password/);
+  assert.match(html, /\{\{\s*\.Token\s*\}\}/);
+  assert.match(html, /\{\{\s*\.ConfirmationURL\s*\}\}/);
+  assert.match(html, /Reset My Password/);
+  assert.match(html, /\{\{\s*if \.Data\.name\s*\}\}Namaste, \{\{\s*\.Data\.name\s*\}\}!/);
+  assert.match(html, /https:\/\/www\.firenepal\.com\/email-logo\.png/);
+  assert.match(html, /Financial Independence • Retire Early/);
+  assert.doesNotMatch(html, /&nbsp;undefined|Namaste, \{\{\s*\.Data\.missing/);
 });
 
 test("legacy OTP email brands FIRE Nepal and includes expiry", () => {
