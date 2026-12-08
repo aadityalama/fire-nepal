@@ -35,7 +35,16 @@ export type EmergencyBudgetLine = {
   category: string;
   period: "Monthly" | "Yearly";
   originalAmountNpr: number;
+  /**
+   * Exact monthly equivalent for Essential Only / analytics (Yearly uses amount/12).
+   * Full Lifestyle protection basis does NOT sum this field — it uses Budget Planner SoT.
+   */
   monthlyEquivalentNpr: number;
+  /**
+   * Stored Budget Planner monthly amount (`monthlyBudgetNpr`) for this row.
+   * Used when subtracting explicit Full Lifestyle user exclusions from the SoT total.
+   */
+  plannerMonthlyNpr: number;
   inclusion: BudgetLineInclusion;
   source: BudgetLineSource;
   suggestedEssential: boolean;
@@ -72,14 +81,22 @@ export type NormalizedBudgetBreakdown = {
   yearlyProjectionDuplicateNpr: number;
   /** Additional yearly monthly equivalents added to the monthly total. */
   additionalAnnualMonthlyAllocationsNpr: number;
-  /** Planned Emergency Fund contributions excluded from protection expenses. */
+  /**
+   * Planned Emergency category contribution amount (Budget Planner rows).
+   * Tracked for funding-plan import; Full Lifestyle still includes it via SoT.
+   */
   emergencyFundContributionExcludedNpr: number;
   /**
-   * Gross monthly − EF contributions + additional annual monthly.
-   * Shared protection pool before mode selection.
+   * Authoritative Budget Planner Monthly Total (single source of truth).
+   * Full Lifestyle protection basis must equal this value (minus explicit user exclusions only).
+   */
+  budgetPlannerMonthlyTotalNpr: number;
+  /**
+   * Same as budgetPlannerMonthlyTotalNpr — shared protection pool before mode selection.
+   * No longer subtracts Emergency contributions or re-aggregates yearly independently.
    */
   totalNormalizedBudgetNpr: number;
-  /** Alias of totalNormalizedBudgetNpr (legacy field name). */
+  /** Alias of totalNormalizedBudgetNpr / Budget Planner Monthly Total. */
   effectiveMonthlyBudgetNpr: number;
   /** Protection-eligible lines (included, after EF contribution / duplicate handling). */
   includedLines: EmergencyBudgetLine[];

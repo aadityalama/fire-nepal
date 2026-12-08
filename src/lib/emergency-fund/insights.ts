@@ -83,10 +83,10 @@ export function buildEmergencyInsights(input: BuildInsightsInput): EmergencyInsi
     insights.push({
       id: "ef-contribution-excluded",
       priority: "funding_plan",
-      title: "Emergency contribution excluded from expenses",
+      title: "Emergency contribution in Budget Planner total",
       body: `Your planned Emergency Fund contribution of ${formatEmergencyNpr(
         input.breakdown.emergencyFundContributionExcludedNpr,
-      )} / month is treated as a transfer into savings, not a living expense that the reserve must cover.`,
+      )} / month is included in Full Lifestyle (matches Budget Planner Monthly Total) and can seed your Funding Plan. Essential Only still omits it from survival expense selection.`,
     });
   }
 

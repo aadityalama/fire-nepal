@@ -34,6 +34,7 @@ import { useProductAuth } from "@/contexts/ProductAuthContext";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 import { fetchBudgetRecords } from "@/lib/budget/budget-api";
 import type { BudgetRecord } from "@/lib/budget/types";
+import { BUDGET_MODULE_SYNC_EVENT } from "@/lib/cashflow/live-sync-events";
 import { patchCashflowState } from "@/lib/cashflow/patch-cashflow-cloud";
 import { buildUpcomingAnnualPayments } from "@/lib/emergency-fund/annual-payments";
 import {
@@ -277,11 +278,16 @@ export function EmergencyFundDashboard() {
       void reloadBudgets();
       setCashflowTick((t) => t + 1);
     };
+    const onBudgetSync = () => {
+      void reloadBudgets();
+    };
     window.addEventListener(FINANCE_CLOUD_CACHE_READY_EVENT, onReady);
     window.addEventListener(CASHFLOW_EXTERNAL_SYNC_EVENT, onReady);
+    window.addEventListener(BUDGET_MODULE_SYNC_EVENT, onBudgetSync);
     return () => {
       window.removeEventListener(FINANCE_CLOUD_CACHE_READY_EVENT, onReady);
       window.removeEventListener(CASHFLOW_EXTERNAL_SYNC_EVENT, onReady);
+      window.removeEventListener(BUDGET_MODULE_SYNC_EVENT, onBudgetSync);
     };
   }, [reloadBudgets]);
 
@@ -1181,6 +1187,7 @@ export function EmergencyFundDashboard() {
             >
               <div className="grid gap-1.5 text-xs font-semibold">
                 {[
+                  [copy.originalMonthly, breakdown.budgetPlannerMonthlyTotalNpr],
                   [copy.grossMonthly, breakdown.grossMonthlyBudgetNpr],
                   [copy.yearlyTotal, breakdown.yearlyBudgetTotalNpr],
                   [copy.annualMonthlyEq, breakdown.annualMonthlyEquivalentNpr],

@@ -1,18 +1,22 @@
 /**
  * Normalize Monthly + Yearly Budget Planner records into one Emergency Fund dataset.
  *
- * Canonical rules (Emergency Fund 3.0 final normalization correction):
+ * Canonical rules (Emergency Fund 3.0 — Budget Planner SoT sync):
+ * - Full Lifestyle monthly protection basis MUST equal Budget Planner Monthly Total
+ *   (`computeBudgetPlannerMonthlyTotal` = sum of stored monthlyBudgetNpr).
+ * - Do not independently re-aggregate Full Lifestyle with a parallel formula.
  * - Monthly and Yearly rows are independent in `finance_budget_records`.
- * - Monthly dashboard totals do NOT auto-include Yearly monthly equivalents.
- * - Yearly monthly equivalent uses exact `amountNpr / 12`.
- * - Independent yearly obligations are INCLUDED by default.
- * - Category overlap or near-matching amounts only flag review — never auto-exclude.
- * - `already_included` / linked status requires an explicit user decision (or a
- *   verified linkedMonthlyRecordId from that decision). There is no DB source link.
- * - Emergency-category planned contributions are transfers into the reserve, not
- *   protection expenses — excluded from the protection basis.
+ * - Yearly monthly equivalent for analytics uses exact `amountNpr / 12`.
+ * - Budget Planner already normalizes yearly once via stored `monthlyBudgetNpr`.
+ * - Category overlap or near-matching amounts only flag review — never auto-exclude
+ *   from the Full Lifestyle SoT total.
+ * - `already_included` / linked status affects Essential Only eligibility and
+ *   transparency labels only — never shrinks Full Lifestyle below Budget Planner total.
+ * - Emergency-category planned contributions remain identifiable for funding-plan import
+ *   and are excluded from Essential Only defaults, but stay inside Full Lifestyle SoT.
  */
 
+import { computeBudgetPlannerMonthlyTotal } from "@/lib/budget/monthly-total";
 import type { BudgetRecord } from "@/lib/budget/types";
 import {
   isEmergencyFundContributionCategory,
@@ -35,7 +39,7 @@ import type {
 export const SUGGESTED_ESSENTIAL_CATEGORIES = SUGGESTED_ESSENTIAL_CATEGORY_IDS;
 
 /**
- * Exact monthly equivalent used by Emergency Fund math.
+ * Exact monthly equivalent used by Essential Only / analytics.
  * Yearly: amount / 12 (no intermediate rounding).
  * Monthly: stored monthly budget (already the planned monthly amount).
  */
@@ -135,6 +139,7 @@ function buildLine(
     period: record.period,
     originalAmountNpr: finiteNonNeg(record.amountNpr),
     monthlyEquivalentNpr: monthlyEquivalentExact(record),
+    plannerMonthlyNpr: finiteNonNeg(record.monthlyBudgetNpr),
     inclusion,
     source: record.period === "Yearly" ? "yearly_budget" : "monthly_budget",
     suggestedEssential: isSuggestedEssential(record.category),
@@ -149,12 +154,15 @@ export type NormalizeBudgetOptions = {
   /**
    * Persisted user resolutions for yearly ↔ monthly relationships.
    * Missing entries default to including the yearly item as a separate obligation.
+   * Decisions affect Essential Only eligibility / review UI only — not Full Lifestyle SoT.
    */
   yearlyAllocationDecisions?: Readonly<Record<string, YearlyAllocationDecision>>;
 };
 
 /**
  * Build the transparent normalized budget breakdown used by every EF surface.
+ * Full Lifestyle SoT fields (`budgetPlannerMonthlyTotalNpr`, `effectiveMonthlyBudgetNpr`)
+ * always mirror Budget Planner Monthly Total.
  */
 export function normalizeBudgetForEmergencyFund(
   records: readonly BudgetRecord[],
@@ -167,6 +175,7 @@ export function normalizeBudgetForEmergencyFund(
   const monthly = active.filter((r) => r.period === "Monthly");
   const yearly = active.filter((r) => r.period === "Yearly");
 
+  const budgetPlannerMonthlyTotalNpr = computeBudgetPlannerMonthlyTotal(active);
   const grossMonthlyBudgetNpr = monthly.reduce((sum, r) => sum + monthlyEquivalentExact(r), 0);
   const yearlyBudgetTotalNpr = yearly.reduce((sum, r) => sum + finiteNonNeg(r.amountNpr), 0);
   const annualMonthlyEquivalentNpr = yearly.reduce((sum, r) => sum + monthlyEquivalentExact(r), 0);
@@ -218,7 +227,7 @@ export function normalizeBudgetForEmergencyFund(
         classificationSource: "automatic",
       });
       allLines.push(line);
-      emergencyFundContributionExcludedNpr += line.monthlyEquivalentNpr;
+      emergencyFundContributionExcludedNpr += line.plannerMonthlyNpr;
       continue;
     }
     allLines.push(buildLine(record, "included", { classificationSource: "automatic" }));
@@ -232,7 +241,7 @@ export function normalizeBudgetForEmergencyFund(
         classificationSource: "automatic",
       });
       allLines.push(line);
-      emergencyFundContributionExcludedNpr += monthlyEq;
+      emergencyFundContributionExcludedNpr += line.plannerMonthlyNpr;
       continue;
     }
 
@@ -253,6 +262,7 @@ export function normalizeBudgetForEmergencyFund(
     const decision = decisions[record.id];
 
     // Explicit user decision only — never auto-exclude from category/amount heuristics.
+    // Labels Essential Only eligibility; Full Lifestyle still uses Budget Planner SoT.
     if (
       decision?.resolution === "already_included" ||
       decision?.resolution === "linked"
@@ -296,12 +306,9 @@ export function normalizeBudgetForEmergencyFund(
   }
 
   const originalMonthlyBudgetNpr = grossMonthlyBudgetNpr;
-  const totalNormalizedBudgetNpr =
-    grossMonthlyBudgetNpr -
-    emergencyFundContributionExcludedNpr +
-    additionalAnnualMonthlyAllocationsNpr;
-
-  const effectiveMonthlyBudgetNpr = totalNormalizedBudgetNpr;
+  // Single source of truth: Budget Planner Monthly Total (includes Emergency + yearly monthlyBudgetNpr).
+  const totalNormalizedBudgetNpr = budgetPlannerMonthlyTotalNpr;
+  const effectiveMonthlyBudgetNpr = budgetPlannerMonthlyTotalNpr;
 
   const protectionEligibleLines = allLines.filter((line) => line.inclusion === "included");
   const hasBudgetData = monthly.length > 0 || yearly.length > 0;
@@ -321,6 +328,7 @@ export function normalizeBudgetForEmergencyFund(
     yearlyProjectionDuplicateNpr,
     additionalAnnualMonthlyAllocationsNpr,
     emergencyFundContributionExcludedNpr,
+    budgetPlannerMonthlyTotalNpr,
     totalNormalizedBudgetNpr,
     effectiveMonthlyBudgetNpr,
     includedLines: protectionEligibleLines,
@@ -341,8 +349,9 @@ export type ResolveProtectionBasisOptions = {
 
 /**
  * Monthly protection basis for the selected mode.
- * Essential and Full Lifestyle both select from the same protection-eligible dataset.
- * Linked / already_included yearly lines are not eligible (counted via monthly side only).
+ *
+ * Full Lifestyle: Budget Planner Monthly Total minus explicit user exclusions only.
+ * Essential Only: sum of selected protection-eligible lines (intentional category filter).
  */
 export function resolveMonthlyProtectionBasis(
   breakdown: NormalizedBudgetBreakdown,
@@ -358,17 +367,17 @@ export function resolveMonthlyProtectionBasis(
   excludedLines: EmergencyBudgetLine[];
   finalMonthlyProtectionBasisNpr: number;
 } {
-  const eligible = breakdown.protectionEligibleLines ?? breakdown.includedLines;
   const userExcluded = new Set(options.excludedRecordIds ?? []);
 
   if (mode === "full_lifestyle") {
-    const selectedLines = eligible.filter((line) => !userExcluded.has(line.id));
-    const excludedLines = eligible.filter((line) => userExcluded.has(line.id));
-    const total = selectedLines.reduce((sum, line) => sum + line.monthlyEquivalentNpr, 0);
+    const excludedLines = breakdown.allLines.filter((line) => userExcluded.has(line.id));
     const otherUserExclusionsNpr = excludedLines.reduce(
-      (sum, line) => sum + line.monthlyEquivalentNpr,
+      (sum, line) => sum + finiteNonNeg(line.plannerMonthlyNpr),
       0,
     );
+    const selectedLines = breakdown.allLines.filter((line) => !userExcluded.has(line.id));
+    const plannerTotal = finiteNonNeg(breakdown.budgetPlannerMonthlyTotalNpr);
+    const total = Math.max(0, plannerTotal - otherUserExclusionsNpr);
     return {
       monthlyProtectionBasisNpr: total,
       essentialSelectedBudgetNpr: total,
@@ -380,6 +389,7 @@ export function resolveMonthlyProtectionBasis(
     };
   }
 
+  const eligible = breakdown.protectionEligibleLines ?? breakdown.includedLines;
   const selected = new Set(essentialRecordIds);
   const selectedLines = eligible.filter((line) => selected.has(line.id));
   const excludedLines = eligible.filter((line) => !selected.has(line.id));
@@ -434,5 +444,8 @@ export function plannedEmergencyContributionFromBudget(
 ): number {
   return breakdown.allLines
     .filter((line) => line.inclusion === "emergency_contribution")
-    .reduce((sum, line) => sum + line.monthlyEquivalentNpr, 0);
+    .reduce((sum, line) => sum + line.plannerMonthlyNpr, 0);
 }
+
+/** Re-export SoT helper for Emergency Fund consumers. */
+export { computeBudgetPlannerMonthlyTotal } from "@/lib/budget/monthly-total";
