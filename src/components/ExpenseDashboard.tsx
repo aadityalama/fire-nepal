@@ -816,6 +816,7 @@ export function ExpenseDashboard({
   const getCategoryLabel = personalMode ? getFinanceCategoryLabel : getGroupCategoryLabel;
   const [hydrated, setHydrated] = useState(false);
   const [cloudHydrated, setCloudHydrated] = useState(false);
+  const [workspaceMetaRevision, setWorkspaceMetaRevision] = useState(0);
   const [activeTab, setActiveTab] = useState<Tab>(() => tabForExpenseView(initialView));
   const [currency, setCurrency] = useState<Currency>("NPR");
   const [selectedMonthKey, setSelectedMonthKey] = useState(currentMonthKey);
@@ -2104,13 +2105,18 @@ export function ExpenseDashboard({
 
   const selectedProfile = selectedMember ? profiles[selectedMember] ?? createProfile(selectedMember) : null;
 
+  const bumpWorkspaceMetaRevision = useCallback(() => {
+    setWorkspaceMetaRevision((value) => value + 1);
+  }, []);
+
   const saveWorkspaceMeta = useCallback((expenseId: number, meta: ExpenseWorkspaceMeta) => {
     const current = loadExpenseWorkspaceUiState();
     saveExpenseWorkspaceUiState({
       ...current,
       meta: { ...current.meta, [expenseId]: { ...current.meta[expenseId], ...meta } },
     });
-  }, []);
+    bumpWorkspaceMetaRevision();
+  }, [bumpWorkspaceMetaRevision]);
 
   const markExpensePaid = useCallback(async (expenseId: number, paidAt: string) => {
     const current = loadExpenseWorkspaceUiState();
@@ -2144,8 +2150,43 @@ export function ExpenseDashboard({
         [expenseId]: nextMeta,
       },
     });
+    bumpWorkspaceMetaRevision();
     toast.success("Expense marked as paid");
-  }, [expenses, user?.email]);
+  }, [bumpWorkspaceMetaRevision, expenses, user?.email]);
+
+  const unmarkExpensePaid = useCallback(async (expenseId: number) => {
+    const current = loadExpenseWorkspaceUiState();
+    const existing = current.meta[expenseId] ?? {};
+    const expense = expenses.find((e) => e.id === expenseId);
+    const { paidAt: _paidAt, ...rest } = existing;
+    void _paidAt;
+    const nextMeta: ExpenseWorkspaceMeta = { ...rest };
+
+    if (existing.scheduledReminderId || (existing.reminderEnabled && existing.reminderEmail)) {
+      const sync = await syncExpenseReminderToCloud({
+        expenseId,
+        title: expense?.title ?? "Expense",
+        amountNpr: expense?.amount ?? 0,
+        category: expense?.category ?? "Other",
+        dueDate: existing.dueDate ?? expense?.date ?? new Date().toISOString().slice(0, 10),
+        email: user?.email,
+        meta: nextMeta,
+      });
+      if (sync.ok && sync.reminderId) {
+        nextMeta.scheduledReminderId = sync.reminderId;
+      }
+    }
+
+    saveExpenseWorkspaceUiState({
+      ...current,
+      meta: {
+        ...current.meta,
+        [expenseId]: nextMeta,
+      },
+    });
+    bumpWorkspaceMetaRevision();
+    toast.success("Payment status reverted to unpaid");
+  }, [bumpWorkspaceMetaRevision, expenses, user?.email]);
 
   const duplicateExpense = useCallback((expense: Expense) => {
     const copy: Expense = {
@@ -2164,9 +2205,10 @@ export function ExpenseDashboard({
         ...current,
         meta: { ...current.meta, [copy.id]: { ...rest, paidAt: undefined, scheduledReminderId: undefined } },
       });
+      bumpWorkspaceMetaRevision();
     }
     toast.success("Expense duplicated");
-  }, []);
+  }, [bumpWorkspaceMetaRevision]);
 
   const submitWorkspaceExpense = useCallback(
     async (payload: {
@@ -2312,12 +2354,14 @@ export function ExpenseDashboard({
           profiles={profiles}
           selectedMonthKey={selectedMonthKey}
           hydrated={hydrated}
+          metaRevision={workspaceMetaRevision}
           onAddExpense={openAddExpenseModal}
           onEditExpense={openEditExpenseModal}
           onDeleteExpense={(expense) => setExpenseToDelete(expense)}
           onDuplicateExpense={duplicateExpense}
           onSaveWorkspaceMeta={saveWorkspaceMeta}
           onMarkPaid={markExpensePaid}
+          onUnmarkPaid={unmarkExpensePaid}
           onOpenLegacyAnalytics={() => setActiveTab("Analytics")}
           onOpenLegacyHistory={() => setActiveTab("History")}
           onSubmitWorkspaceExpense={submitWorkspaceExpense}
