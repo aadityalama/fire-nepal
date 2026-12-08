@@ -33,7 +33,7 @@ The app degrades gracefully if columns are missing (falls back to base ledger se
 
 ### Operator sequence (Supabase SQL Editor)
 
-One-file pack (all three sections, labeled): `docs/sql/prod-billing-columns-operator-pack.sql`
+One-file pack (all three sections, labeled): `docs/sql/prod-billing-columns-operator-pack.sql`  \nOne-click Copy UI (open in browser): `docs/sql/prod-billing-columns-one-click-copy.html`
 
 1. **Preflight (read-only):** `docs/sql/prod-billing-columns-preflight-readonly.sql`  
    Expect billing-column query = **0 rows** and verdict `READY` before first apply.

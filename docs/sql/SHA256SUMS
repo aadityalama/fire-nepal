@@ -19,3 +19,4 @@ db5f74697c44dea0cf9c4f282ee9ddeedac9f51c160663517d3b26171b045cab  scripts/firene
 d02a40198eeb74a475fc609a23c79239632333a2e26ae25bbf17c2fd58aa85a4  docs/sql/prod-billing-columns-preflight-readonly.sql
 24b14983d166d5a0b5998c63e5515ce540c14b65201d6667a7f2b35af646ae52  docs/sql/prod-billing-columns-post-verify-readonly.sql
 49804d4210ef8a1cb82764df97816028613964f8fa8398773bb0527bc2e82a3a  docs/sql/prod-billing-columns-operator-pack.sql
+0f3ffae2ee0046590ddd92e4ce2002764a1ff4d443c5b24ad5e58265f6b841e3  docs/sql/prod-billing-columns-one-click-copy.html
