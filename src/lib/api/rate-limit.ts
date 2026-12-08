@@ -1,10 +1,8 @@
-import type { NextRequest } from "next/server";
-
 type Bucket = { resetAt: number; count: number };
 
 const globalBuckets = new Map<string, Bucket>();
 
-function clientKey(req: NextRequest): string {
+function clientKey(req: { headers: Headers }): string {
   const fwd = req.headers.get("x-forwarded-for");
   if (fwd) return fwd.split(",")[0]?.trim() || "unknown";
   const real = req.headers.get("x-real-ip");
@@ -13,13 +11,15 @@ function clientKey(req: NextRequest): string {
 }
 
 /**
- * Simple sliding-window style limiter keyed by client IP (best-effort).
+ * Simple sliding-window style limiter keyed by client IP (best-effort),
+ * or by an explicit `bucketKey` (e.g. normalized email) when provided.
  */
 export function checkRateLimit(
-  req: NextRequest,
-  opts: { windowMs: number; max: number; keyPrefix: string },
+  req: { headers: Headers },
+  opts: { windowMs: number; max: number; keyPrefix: string; bucketKey?: string },
 ): { ok: true } | { ok: false; retryAfterSec: number } {
-  const key = `${opts.keyPrefix}:${clientKey(req)}`;
+  const identity = opts.bucketKey?.trim() || clientKey(req);
+  const key = `${opts.keyPrefix}:${identity}`;
   const now = Date.now();
   let b = globalBuckets.get(key);
   if (!b || now > b.resetAt) {

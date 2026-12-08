@@ -2,14 +2,27 @@
 
 This document ties **observable behavior** to **official provider rules**, lists **exact dashboard steps** for a production fix (Resend SMTP in Supabase), and maps **application code** to the reset flow. It does **not** substitute for reading your own Vercel and Supabase logs once per incident.
 
+## Product flow (current)
+
+1. `/forgot-password` → `POST /api/auth/request-password-reset` → Supabase `resetPasswordForEmail`
+2. User receives branded recovery email (GoTrue template) with **six-digit `{{ .Token }}`** and **Reset Password** button (`{{ .ConfirmationURL }}`)
+3. **Either** enter OTP on `/reset-password` (`POST /api/auth/verify-recovery-otp` → `verifyOtp` type `recovery`) **or** open the email link (`/auth/callback` → `/reset-password?mode=set`)
+4. Set password (`POST /api/auth/complete-password-reset` → `updateUser({ password })`) → global sign-out → `/login?reset=1`
+5. Optional Resend security notice (app `RESEND_API_KEY`) — never includes passwords or tokens
+
+Legacy (no Supabase env): `/api/auth/forgot-password` + Resend OTP + `/api/auth/reset-password` (local/dev only; blocked in production).
+
 ## Code path (definitive)
 
 | Step | Where |
 |------|--------|
 | User submits email | `src/components/product/auth/ForgotPasswordScreen.tsx` → `POST /api/auth/request-password-reset` when `isSupabaseConfigured()` |
 | Origin for `redirectTo` | `getSiteOriginForServerAuthRedirect(req)` in `src/lib/public-site-url.ts`: **`NEXT_PUBLIC_SITE_URL`** (trimmed, no trailing slash) if set; otherwise `new URL(request.url).origin` |
-| Supabase call | `app/api/auth/request-password-reset/route.ts` → `supabase.auth.resetPasswordForEmail(email, { redirectTo })` with `redirectTo` = `{origin}/auth/callback?next=` + encoded `/dashboard/security?pw=1` |
-| Vercel structured logs | Prefix **`[FIRE Nepal auth][request-password-reset]`** with JSON events: `reset_request_received`, `supabase_reset_attempt`, **`supabase_reset_accepted`**, **`supabase_reset_rejected`** |
+| Supabase call | `app/api/auth/request-password-reset/route.ts` → `supabase.auth.resetPasswordForEmail(email, { redirectTo })` with `redirectTo` = `{origin}/auth/callback?next=` + encoded `/reset-password?mode=set` |
+| OTP verify | `app/api/auth/verify-recovery-otp/route.ts` → `verifyOtp({ email, token, type: "recovery" })` |
+| Password update | `app/api/auth/complete-password-reset/route.ts` → `updateUser({ password })` + `signOut({ scope: "global" })` |
+| Branded GoTrue HTML | `docs/email-templates/supabase-password-recovery.html` + `src/auth/server/password-recovery-email-template.ts` |
+| Vercel structured logs | Prefix **`[FIRE Nepal auth][request-password-reset]`** with JSON events: `reset_request_received`, `supabase_reset_attempt`, **`supabase_reset_accepted`**, **`supabase_reset_rejected`** (masked email only — never OTP/token) |
 
 **Important:** `supabase_reset_accepted` means the **Supabase Auth API returned no error** to the JS client for `resetPasswordForEmail`. It does **not** prove the message reached the recipient’s MX server or inbox. Inbox delivery is entirely **Supabase Auth mail configuration + DNS + recipient filters**.
 
@@ -48,12 +61,32 @@ Mismatch here typically yields **`supabase_reset_rejected`** (allowlist / redire
 - **Authentication → Emails** (labels may vary by dashboard version) / **SMTP Settings**
 - If **only** built-in email is enabled, treat it as **non-production** per Supabase and migrate to **custom SMTP** for real users.
 
-### 4. Production logs (Vercel)
+### 4. Supabase — Reset password template
+
+1. Open **Authentication → Email Templates → Reset password**
+2. Subject: `Reset your FIRE Nepal password`
+3. Paste HTML from **`docs/email-templates/supabase-password-recovery.html`** (or generate via `buildSupabaseRecoveryEmailHtml()`)
+4. Confirm the body includes **`{{ .Token }}`** and **`{{ .ConfirmationURL }}`**
+
+### 5. OTP expiration (optional 10 minutes)
+
+- **Authentication → Providers → Email → Email OTP expiration**
+- Target **600 seconds (10 minutes)** only if product accepts the same window for **sign-up / magic-link** emails (this setting is project-wide).
+- Do **not** change production Auth settings from CI/agents without approval.
+
+### 6. Security notification (password changed)
+
+- Prefer enabling Supabase’s built-in **Password changed** security email in the Auth email settings.
+- The app also attempts a Resend notice via `sendPasswordChangedSecurityNotice` when `RESEND_API_KEY` is set (no secrets in the body).
+
+### 7. Production logs (Vercel)
 
 Filter logs for:
 
 - `supabase_reset_accepted` → GoTrue returned no error to the app for this call.
-- `supabase_reset_rejected` → inspect JSON fields **`message`**, **`code`**, **`status`** (app logs these after the logging update in `request-password-reset`).
+- `supabase_reset_rejected` → inspect JSON fields **`message`**, **`code`**, **`status`**.
+- `verify_ok` / `verify_rejected` under `[verify-recovery-otp]` (never logs the OTP).
+- `password_updated` under `[complete-password-reset]`.
 
 This repository **cannot** read your Vercel or Supabase dashboards; operators must capture one failing request’s log line for a definitive incident readout.
 
@@ -107,18 +140,21 @@ After enabling custom SMTP, Supabase may apply a **low initial rate limit** (doc
 
 Reference: [Send emails with custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp).
 
-## End-to-end test (operator)
+## End-to-end test (operator — staging / authorized inbox only)
 
 1. Configure Resend domain + Supabase custom SMTP as above.
-2. In production (or staging with the same Supabase project + SMTP), request reset for a **real** address that is **not** required to be on the Supabase org team.
-3. Confirm **`supabase_reset_accepted`** in Vercel and a delivered message (inbox or spam first pass).
-4. Open the link; confirm landing on `/auth/callback` then **Security** with `pw=1`; complete **Update password** (`auth.updateUser`).
+2. Paste the branded Reset password template (includes OTP + button).
+3. In staging (or production with an **authorized** test mailbox), request reset from `/forgot-password`.
+4. Confirm **`supabase_reset_accepted`** in Vercel and a delivered message (inbox or spam first pass).
+5. Verify OTP on `/reset-password` **and** separately verify the email link path.
+6. Complete password update; confirm login with the new password and rejection of the old password.
+7. Do **not** reset real member passwords without explicit authorization.
 
 ## Final report template (fill after you run checks)
 
 | Item | Result |
 |------|--------|
 | Root cause | e.g. built-in SMTP team restriction / redirect error / rate limit / spam (from logs + Supabase docs) |
-| Fix applied | e.g. custom SMTP (Resend) + domain verified + rate limits updated |
-| Remaining issues | e.g. DMARC monitoring, separate auth subdomain |
-| Dashboard changes | Vercel env, Supabase SMTP, Redirect URLs, Rate limits |
+| Fix applied | e.g. custom SMTP (Resend) + domain verified + recovery template with Token + ConfirmationURL |
+| Remaining issues | e.g. DMARC monitoring, separate auth subdomain, OTP expiry decision |
+| Dashboard changes | Vercel env, Supabase SMTP, Redirect URLs, Reset template, Rate limits |

@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import type { Database } from "@/types/supabase-database";
 import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
 import { sanitizeInternalNextPath } from "@/lib/auth-redirect";
+import { PASSWORD_RECOVERY_SET_PATH } from "@/lib/auth/password-recovery";
 import {
   evaluateAuthCookieWrite,
   isSupabaseAuthTokenCookieName,
@@ -34,7 +35,12 @@ export async function GET(request: Request) {
   const code = url.searchParams.get("code");
   const tokenHash = url.searchParams.get("token_hash");
   const typeRaw = url.searchParams.get("type");
-  const next = url.searchParams.get("next") ?? "/hub";
+  // Recovery email links should land on the set-password UI (never an open redirect).
+  const nextRaw = url.searchParams.get("next");
+  const next =
+    typeRaw === "recovery" && (!nextRaw || nextRaw === "/hub")
+      ? PASSWORD_RECOVERY_SET_PATH
+      : (nextRaw ?? "/hub");
 
   if (!code && !(tokenHash && typeRaw)) {
     return NextResponse.redirect(new URL("/login?error=missing_code", url.origin));
@@ -149,6 +155,15 @@ export async function GET(request: Request) {
     console.error("[auth] callback registration notify skipped:", msg.slice(0, 300));
   }
 
-  const safeNext = sanitizeInternalNextPath(next, "/hub");
+  // `/reset-password` is normally blocked by sanitizeInternalNextPath (auth-loop guard).
+  // Allow only the known recovery set-password destination after a verified callback.
+  const normalizedNext = next.trim();
+  const isRecoverySetPassword =
+    normalizedNext === PASSWORD_RECOVERY_SET_PATH ||
+    normalizedNext.startsWith("/reset-password?mode=set") ||
+    (typeRaw === "recovery" && normalizedNext.startsWith("/reset-password"));
+  const safeNext = isRecoverySetPassword
+    ? PASSWORD_RECOVERY_SET_PATH
+    : sanitizeInternalNextPath(next, "/hub");
   return NextResponse.redirect(new URL(safeNext, url.origin));
 }
