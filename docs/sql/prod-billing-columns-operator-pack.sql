@@ -1,8 +1,8 @@
 -- =============================================================================
 -- FIRE Nepal · revenue_events billing columns · operator pack (PR #126)
--- Prefer section Copy buttons in the one-click HTML / canvas.
--- Order: 1 preflight → 2 migration (approval required) → 3 post-verify
--- Do NOT apply migration or merge without explicit approval.
+-- Copy ONE section at a time into Supabase SQL Editor.
+-- Order: 1 preflight → 2 migration (dev/staging) → 3 post-verify
+-- Production already applied — do NOT re-apply to production without need.
 -- =============================================================================
 
 -- >>>>>>>>>> SECTION 1: PREFLIGHT (read-only) <<<<<<<<<<
@@ -167,7 +167,11 @@ select
 -- >>>>>>>>>> SECTION 2: ATOMIC MIGRATION (ONE paste) <<<<<<<<<<
 -- Additive membership billing / receipt columns on revenue_events.
 -- Non-destructive: existing rows retained; amounts / membership SOT untouched.
--- Do not apply to production without explicit approval.
+--
+-- Production (PR #126) was applied with this conservative historical backfill.
+-- Safe to re-run: IF NOT EXISTS / DROP IF EXISTS / WHERE payment_status IS NULL
+-- and WHERE receipt_number IS NULL — will not duplicate constraints, policies,
+-- or re-stamp already-backfilled rows.
 --
 -- Run as ONE script (BEGIN…COMMIT). On any error Postgres rolls the whole
 -- transaction back — no partial column/policy state.
@@ -211,7 +215,7 @@ set currency = 'NPR'
 where currency is null;
 
 -- ---------------------------------------------------------------------------
--- 2) Status / purchase_type checks
+-- 2) Status / purchase_type checks (idempotent recreate)
 -- ---------------------------------------------------------------------------
 alter table public.revenue_events drop constraint if exists revenue_events_payment_status_check;
 alter table public.revenue_events
@@ -228,17 +232,20 @@ add constraint revenue_events_purchase_type_check check (
 );
 
 -- ---------------------------------------------------------------------------
--- 3) Receipt uniqueness (nulls allowed; deterministic FN-RCP-* backfill below)
+-- 3) Receipt uniqueness (nulls allowed; only qualifying rows get receipts)
 -- ---------------------------------------------------------------------------
 create unique index if not exists revenue_events_receipt_number_unique
 on public.revenue_events (receipt_number)
 where receipt_number is not null;
 
 -- ---------------------------------------------------------------------------
--- 4) RLS — keep service-role writes; add authenticated SELECT own only
+-- 4) RLS + grants — authenticated SELECT own only; service-role writes bypass
 --    (admin APIs use service role and continue to bypass RLS)
 -- ---------------------------------------------------------------------------
 alter table public.revenue_events enable row level security;
+
+-- Privilege required for the SELECT policy to take effect for authenticated.
+grant select on table public.revenue_events to authenticated;
 
 drop policy if exists revenue_events_select_own on public.revenue_events;
 create policy revenue_events_select_own on public.revenue_events
@@ -247,42 +254,34 @@ using (auth.uid() = user_id);
 
 -- Explicitly do NOT create insert/update/delete policies for authenticated.
 -- Ordinary users cannot mutate payment amounts or statuses.
+-- Revoke any accidental write grants on this ledger (idempotent / best-effort).
+revoke insert, update, delete on table public.revenue_events from authenticated;
+revoke all on table public.revenue_events from anon;
 
 -- ---------------------------------------------------------------------------
--- 5) Historical backfills (idempotent; never invent period / discount / purchase_type)
+-- 5) Conservative historical backfill (matches production apply)
+--
+-- Paid + receipt ONLY when ALL of:
+--   event_type = 'membership_payment'
+--   kind = 'subscription'
+--   amount_npr > 0
+--   payment_status IS NULL
+--
+-- Receipt numbers are generated only for these qualifying records.
+-- Never invent purchase_type / period_* / original_amount_npr / discount_amount_npr.
+-- Never mark unverified membership_requests as paid (they are not in this table).
 -- ---------------------------------------------------------------------------
-
--- Receipt numbers for existing ledger rows (stable from UUID).
 update public.revenue_events
-set receipt_number = 'FN-RCP-' || upper(substr(replace(id::text, '-', ''), 1, 12))
-where receipt_number is null;
-
--- Paid: only positive-amount verified cash ledger rows.
--- Sources of truth already on revenue_events:
---   • event_type = membership_payment (admin-approved request ledger write)
---   • membership_request_id set / external_ref membership_request:* (linked request)
---   • kind in (subscription, one_time) with amount > 0 (recorded cash, e.g. admin renew with amount)
--- Never mark zero-amount complimentary adjustments as paid.
-update public.revenue_events
-set payment_status = 'paid'
-where payment_status is null
-  and coalesce(amount_npr, 0) > 0
-  and (
-    event_type = 'membership_payment'
-    or membership_request_id is not null
-    or coalesce(external_ref, '') like 'membership_request:%'
-    or kind in ('subscription', 'one_time')
-  );
-
--- Refunded: negative cash adjustments only.
-update public.revenue_events
-set payment_status = 'refunded'
-where payment_status is null
-  and coalesce(amount_npr, 0) < 0;
-
--- Leave payment_status NULL for zero-amount notes/adjustments (not paid transactions).
--- Leave purchase_type / period_* / original_amount_npr / discount_amount_npr NULL
--- for historical rows — do not invent subscription periods or discounts.
+set
+  payment_status = 'paid',
+  receipt_number = coalesce(
+    receipt_number,
+    'FN-RCP-' || upper(substr(replace(id::text, '-', ''), 1, 12))
+  )
+where event_type = 'membership_payment'
+  and kind = 'subscription'
+  and amount_npr > 0
+  and payment_status is null;
 
 notify pgrst, 'reload schema';
 
@@ -292,7 +291,7 @@ commit;
 -- >>>>>>>>>> SECTION 3: POST-VERIFY (read-only) <<<<<<<<<<
 -- =============================================================================
 -- POST-MIGRATION VERIFY — revenue_events billing columns (READ-ONLY)
--- Run AFTER the atomic migration commits successfully.
+-- Aligns with production PR #126 apply (conservative paid/receipt backfill).
 -- Does not modify data, policies, or schema.
 -- =============================================================================
 
@@ -317,13 +316,13 @@ where table_schema = 'public'
   )
 order by column_name;
 
--- 2) Column completeness (must be 8)
+-- 2) Column completeness (must be 8) + total column count
 select
+  (select count(*)::int
+   from information_schema.columns
+   where table_schema = 'public' and table_name = 'revenue_events') as total_columns,
   count(*)::int as billing_columns_present,
-  case
-    when count(*) = 8 then 'PASS'
-    else 'FAIL'
-  end as columns_verdict
+  case when count(*) = 8 then 'PASS' else 'FAIL' end as columns_verdict
 from information_schema.columns
 where table_schema = 'public'
   and table_name = 'revenue_events'
@@ -364,7 +363,7 @@ where n.nspname = 'public'
   and t.relname = 'revenue_events'
   and i.relname = 'revenue_events_receipt_number_unique';
 
--- 4) RLS still enabled + select-own only for authenticated (no write policies)
+-- 4) RLS + select-own only (no authenticated write policies)
 select
   c.relrowsecurity as rls_enabled,
   c.relforcerowsecurity as rls_forced
@@ -391,7 +390,6 @@ where n.nspname = 'public'
   and c.relname = 'revenue_events'
 order by pol.polname;
 
--- Must be exactly one SELECT policy named revenue_events_select_own; zero write policies.
 select
   count(*) filter (where pol.polname = 'revenue_events_select_own' and pol.polcmd = 'r') as select_own_policies,
   count(*) filter (where pol.polcmd in ('a', 'w', 'd', '*')) as write_or_all_policies,
@@ -407,34 +405,43 @@ join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public'
   and c.relname = 'revenue_events';
 
--- 5) Data preservation + backfill integrity
+-- Table privileges (authenticated should have SELECT only)
+select
+  grantee,
+  string_agg(privilege_type, ', ' order by privilege_type) as privileges
+from information_schema.role_table_grants
+where table_schema = 'public'
+  and table_name = 'revenue_events'
+  and grantee in ('anon', 'authenticated', 'service_role')
+group by grantee
+order by grantee;
+
+-- 5) Data preservation + conservative backfill integrity
 select
   count(*)::bigint as total_rows,
-  count(*) filter (where receipt_number is not null)::bigint as rows_with_receipt,
+  coalesce(sum(amount_npr), 0) as amount_npr_sum,
   count(*) filter (where currency = 'NPR')::bigint as rows_currency_npr,
   count(*) filter (where payment_status = 'paid')::bigint as paid_rows,
-  count(*) filter (where payment_status = 'refunded')::bigint as refunded_rows,
-  count(*) filter (where payment_status is null)::bigint as null_status_rows,
+  count(*) filter (where receipt_number is not null)::bigint as rows_with_receipt,
+  count(distinct receipt_number) filter (where receipt_number is not null)::bigint as unique_receipts,
   count(*) filter (
     where payment_status = 'paid' and coalesce(amount_npr, 0) <= 0
   )::bigint as invalid_paid_nonpositive,
   count(*) filter (
-    where payment_status = 'refunded' and coalesce(amount_npr, 0) >= 0
-  )::bigint as invalid_refunded_nonnegative,
+    where payment_status = 'paid'
+      and receipt_number is null
+  )::bigint as paid_missing_receipt,
   count(*) filter (
     where payment_status = 'paid'
-      and coalesce(amount_npr, 0) > 0
       and not (
         event_type = 'membership_payment'
-        or membership_request_id is not null
-        or coalesce(external_ref, '') like 'membership_request:%'
-        or kind in ('subscription', 'one_time')
+        and kind = 'subscription'
+        and coalesce(amount_npr, 0) > 0
       )
-  )::bigint as paid_without_verified_evidence,
-  coalesce(sum(amount_npr), 0) as amount_npr_sum
+  )::bigint as paid_outside_conservative_backfill
 from public.revenue_events;
 
--- 6) Membership / request counts unchanged vs preflight snapshot
+-- 6) Membership / request counts (unchanged by migration)
 select
   (select count(*)::bigint from public.revenue_events) as revenue_events_count,
   (select count(*)::bigint from public.membership_requests) as membership_requests_count,
@@ -483,24 +490,17 @@ rls as (
 ),
 data as (
   select
-    count(*) filter (where receipt_number is null) as missing_receipts,
     count(*) filter (where currency is null) as missing_currency,
     count(*) filter (
       where payment_status = 'paid' and coalesce(amount_npr, 0) <= 0
     ) as bad_paid,
     count(*) filter (
-      where payment_status = 'refunded' and coalesce(amount_npr, 0) >= 0
-    ) as bad_refunded,
+      where payment_status = 'paid' and receipt_number is null
+    ) as paid_missing_receipt,
     count(*) filter (
-      where payment_status = 'paid'
-        and coalesce(amount_npr, 0) > 0
-        and not (
-          event_type = 'membership_payment'
-          or membership_request_id is not null
-          or coalesce(external_ref, '') like 'membership_request:%'
-          or kind in ('subscription', 'one_time')
-        )
-    ) as paid_no_evidence
+      where receipt_number is not null
+        and payment_status is distinct from 'paid'
+    ) as receipt_without_paid
   from public.revenue_events
 ),
 dups as (
@@ -518,11 +518,10 @@ select
     when (select n from cols) <> 8 then 'FAIL: missing billing columns'
     when (select select_own from rls) <> 1 then 'FAIL: select-own policy missing'
     when (select writes from rls) <> 0 then 'FAIL: unexpected write RLS policy'
-    when (select missing_receipts from data) <> 0 then 'FAIL: null receipt_number rows remain'
     when (select missing_currency from data) <> 0 then 'FAIL: null currency rows remain'
     when (select bad_paid from data) <> 0 then 'FAIL: paid status on non-positive amount'
-    when (select bad_refunded from data) <> 0 then 'FAIL: refunded status on non-negative amount'
-    when (select paid_no_evidence from data) <> 0 then 'FAIL: paid without verified ledger evidence'
+    when (select paid_missing_receipt from data) <> 0 then 'FAIL: paid rows missing receipt_number'
+    when (select receipt_without_paid from data) <> 0 then 'FAIL: receipt on non-paid row'
     when (select n from dups) <> 0 then 'FAIL: duplicate receipt_number values'
     else 'PASS: billing columns migration verified'
   end as post_migration_verdict;

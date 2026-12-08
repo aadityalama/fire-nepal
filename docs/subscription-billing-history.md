@@ -25,10 +25,11 @@ Adds nullable/defaulted columns on `revenue_events`:
 - `period_start`, `period_end`
 - `original_amount_npr`, `discount_amount_npr`
 - RLS `SELECT` own rows for `authenticated` (no insert/update/delete policies)
-- Backfills receipt numbers + paid/refunded status only where verified ledger evidence exists
-- Wrapped in `BEGIN`…`COMMIT` — any error rolls the whole script back
+- Conservative historical backfill (production-applied): `event_type = 'membership_payment'` **and** `kind = 'subscription'` **and** `amount_npr > 0` **and** `payment_status IS NULL` → sets `payment_status = 'paid'` and generates `FN-RCP-*` receipts **only** for those rows
+- RLS: authenticated `SELECT` own only + `GRANT SELECT` / no write grants; service-role admin writes unchanged
+- Wrapped in `BEGIN`…`COMMIT` — any error rolls the whole script back; safe to re-run without duplicating constraints/policies
 
-**Do not apply to production without explicit approval.**  
+**Production migration for PR #126 has already been applied.** Do not re-apply unless repairing a non-prod environment.  
 The app degrades gracefully if columns are missing (falls back to base ledger select + deterministic receipt ids).
 
 ### Operator sequence (Supabase SQL Editor)
@@ -36,10 +37,8 @@ The app degrades gracefully if columns are missing (falls back to base ledger se
 One-file pack (all three sections, labeled): `docs/sql/prod-billing-columns-operator-pack.sql`  
 One-click Copy UI (open in a browser): `docs/sql/prod-billing-columns-one-click-copy.html`
 
-1. **Preflight (read-only):** `docs/sql/prod-billing-columns-preflight-readonly.sql`  
-   Expect billing-column query = **0 rows** and verdict `READY` before first apply.
-2. **Atomic migration:** paste `docs/sql/prod-billing-columns-migration.sql` as **one** script.  
-   Do not split statements across separate runs.
+1. **Preflight (read-only):** `docs/sql/prod-billing-columns-preflight-readonly.sql`
+2. **Atomic migration:** paste `docs/sql/prod-billing-columns-migration.sql` as **one** script (dev/staging only if needed).
 3. **Post-verify (read-only):** `docs/sql/prod-billing-columns-post-verify-readonly.sql`  
    Expect verdict `PASS: billing columns migration verified`.
 

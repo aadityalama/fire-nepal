@@ -95,6 +95,15 @@ test("migration is additive only (no drop table / truncate)", () => {
   assert.doesNotMatch(sql, /delete from/i);
   assert.match(sql, /add column if not exists/);
   assert.match(sql, /revenue_events_select_own/);
+  assert.match(sql, /grant select on table public\.revenue_events to authenticated/i);
+  assert.match(sql, /revoke insert, update, delete on table public\.revenue_events from authenticated/i);
+  // Conservative production backfill — membership_payment + subscription + amount > 0 only.
+  assert.match(sql, /event_type = 'membership_payment'/);
+  assert.match(sql, /kind = 'subscription'/);
+  assert.match(sql, /payment_status is null/);
+  assert.match(sql, /amount_npr > 0/);
+  // Must not stamp receipts/paid on all historical rows.
+  assert.doesNotMatch(sql, /set receipt_number = 'FN-RCP-'[\s\S]*where receipt_number is null;/i);
 });
 
 test("unmatched approved requests are verification_needed, not Paid", () => {

@@ -1,6 +1,10 @@
 -- Additive membership billing / receipt columns on revenue_events.
 -- Non-destructive: existing rows retained; amounts / membership SOT untouched.
--- Do not apply to production without explicit approval.
+--
+-- Production (PR #126) was applied with this conservative historical backfill.
+-- Safe to re-run: IF NOT EXISTS / DROP IF EXISTS / WHERE payment_status IS NULL
+-- and WHERE receipt_number IS NULL — will not duplicate constraints, policies,
+-- or re-stamp already-backfilled rows.
 --
 -- Run as ONE script (BEGIN…COMMIT). On any error Postgres rolls the whole
 -- transaction back — no partial column/policy state.
@@ -44,7 +48,7 @@ set currency = 'NPR'
 where currency is null;
 
 -- ---------------------------------------------------------------------------
--- 2) Status / purchase_type checks
+-- 2) Status / purchase_type checks (idempotent recreate)
 -- ---------------------------------------------------------------------------
 alter table public.revenue_events drop constraint if exists revenue_events_payment_status_check;
 alter table public.revenue_events
@@ -61,17 +65,20 @@ add constraint revenue_events_purchase_type_check check (
 );
 
 -- ---------------------------------------------------------------------------
--- 3) Receipt uniqueness (nulls allowed; deterministic FN-RCP-* backfill below)
+-- 3) Receipt uniqueness (nulls allowed; only qualifying rows get receipts)
 -- ---------------------------------------------------------------------------
 create unique index if not exists revenue_events_receipt_number_unique
 on public.revenue_events (receipt_number)
 where receipt_number is not null;
 
 -- ---------------------------------------------------------------------------
--- 4) RLS — keep service-role writes; add authenticated SELECT own only
+-- 4) RLS + grants — authenticated SELECT own only; service-role writes bypass
 --    (admin APIs use service role and continue to bypass RLS)
 -- ---------------------------------------------------------------------------
 alter table public.revenue_events enable row level security;
+
+-- Privilege required for the SELECT policy to take effect for authenticated.
+grant select on table public.revenue_events to authenticated;
 
 drop policy if exists revenue_events_select_own on public.revenue_events;
 create policy revenue_events_select_own on public.revenue_events
@@ -80,42 +87,34 @@ using (auth.uid() = user_id);
 
 -- Explicitly do NOT create insert/update/delete policies for authenticated.
 -- Ordinary users cannot mutate payment amounts or statuses.
+-- Revoke any accidental write grants on this ledger (idempotent / best-effort).
+revoke insert, update, delete on table public.revenue_events from authenticated;
+revoke all on table public.revenue_events from anon;
 
 -- ---------------------------------------------------------------------------
--- 5) Historical backfills (idempotent; never invent period / discount / purchase_type)
+-- 5) Conservative historical backfill (matches production apply)
+--
+-- Paid + receipt ONLY when ALL of:
+--   event_type = 'membership_payment'
+--   kind = 'subscription'
+--   amount_npr > 0
+--   payment_status IS NULL
+--
+-- Receipt numbers are generated only for these qualifying records.
+-- Never invent purchase_type / period_* / original_amount_npr / discount_amount_npr.
+-- Never mark unverified membership_requests as paid (they are not in this table).
 -- ---------------------------------------------------------------------------
-
--- Receipt numbers for existing ledger rows (stable from UUID).
 update public.revenue_events
-set receipt_number = 'FN-RCP-' || upper(substr(replace(id::text, '-', ''), 1, 12))
-where receipt_number is null;
-
--- Paid: only positive-amount verified cash ledger rows.
--- Sources of truth already on revenue_events:
---   • event_type = membership_payment (admin-approved request ledger write)
---   • membership_request_id set / external_ref membership_request:* (linked request)
---   • kind in (subscription, one_time) with amount > 0 (recorded cash, e.g. admin renew with amount)
--- Never mark zero-amount complimentary adjustments as paid.
-update public.revenue_events
-set payment_status = 'paid'
-where payment_status is null
-  and coalesce(amount_npr, 0) > 0
-  and (
-    event_type = 'membership_payment'
-    or membership_request_id is not null
-    or coalesce(external_ref, '') like 'membership_request:%'
-    or kind in ('subscription', 'one_time')
-  );
-
--- Refunded: negative cash adjustments only.
-update public.revenue_events
-set payment_status = 'refunded'
-where payment_status is null
-  and coalesce(amount_npr, 0) < 0;
-
--- Leave payment_status NULL for zero-amount notes/adjustments (not paid transactions).
--- Leave purchase_type / period_* / original_amount_npr / discount_amount_npr NULL
--- for historical rows — do not invent subscription periods or discounts.
+set
+  payment_status = 'paid',
+  receipt_number = coalesce(
+    receipt_number,
+    'FN-RCP-' || upper(substr(replace(id::text, '-', ''), 1, 12))
+  )
+where event_type = 'membership_payment'
+  and kind = 'subscription'
+  and amount_npr > 0
+  and payment_status is null;
 
 notify pgrst, 'reload schema';
 
