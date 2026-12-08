@@ -32,6 +32,7 @@ export function LoginScreen() {
   const searchParams = useSearchParams();
   const next = decodeNext(searchParams.get("next"));
   const authRecovery = searchParams.get("auth_recovery") === "1";
+  const passwordResetOk = searchParams.get("reset") === "1";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
@@ -169,6 +170,14 @@ export function LoginScreen() {
         {authRecovery ? (
           <p role="status" className="mt-4 text-sm font-semibold text-amber-200/90">
             Your previous session cookies were too large or corrupted and were cleared. Sign in again to continue.
+          </p>
+        ) : null}
+        {passwordResetOk ? (
+          <p
+            role="status"
+            className="mt-4 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-50"
+          >
+            Password reset successful. Sign in with your new password.
           </p>
         ) : null}
         {loading ? (

@@ -31,7 +31,7 @@ If **Confirm email** is enabled, new users have no password session until they c
 
 ### Forgot password (Supabase)
 
-Reset links are sent by **Supabase Auth** (configure **custom SMTP** in the Supabase dashboard — **not** via `RESEND_API_KEY`). The app uses **`POST /api/auth/request-password-reset`** with `redirectTo` → `/auth/callback?next=/dashboard/security?pw=1`. After opening the link, use **Update password** on **Dashboard → Security** (`auth.updateUser`). If the redirect URL is not allowlisted, the API returns **400** with Supabase’s error message. Vercel logs: **`supabase_reset_accepted`** vs **`supabase_reset_rejected`** (`message` / `code` / `status`). **`accepted` does not prove inbox delivery** — see **`docs/password-reset-email-delivery.md`**.
+Recovery is sent by **Supabase Auth** (configure **custom SMTP** in the Supabase dashboard — **not** via app `RESEND_API_KEY` for the Auth mailer). The app uses **`POST /api/auth/request-password-reset`** with `redirectTo` → `/auth/callback?next=/reset-password?mode=set`. Users verify with the **six-digit recovery OTP** (`POST /api/auth/verify-recovery-otp`) **or** the email link, then set a new password (`POST /api/auth/complete-password-reset` → `auth.updateUser`). Paste the branded template from **`docs/email-templates/supabase-password-recovery.html`** into Supabase **Reset password**. Vercel logs: **`supabase_reset_accepted`** vs **`supabase_reset_rejected`**. **`accepted` does not prove inbox delivery** — see **`docs/password-reset-email-delivery.md`**.
 
 ### Forgot password (legacy)
 
