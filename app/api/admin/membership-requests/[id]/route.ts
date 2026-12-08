@@ -1,7 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { type MembershipPaymentMethod, type MembershipRequestPlan } from "@/lib/membership-payment";
 import { scheduleMembershipApprovalEmail } from "@/lib/membership-approval-email/send-approval-email";
 import { requireAdminApi } from "@/lib/admin/verify-admin-api";
+import {
+  buildMembershipPaymentLedgerExtras,
+  isMissingBillingColumnError,
+} from "@/lib/membership-billing/ledger-enrichment";
+import { resolvePurchaseTypeForWrite } from "@/lib/membership-billing/resolve-purchase-type-for-write";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import { writeMembership } from "@/services/membership-service";
 
@@ -150,20 +156,51 @@ export async function PATCH(request: Request, ctx: RouteParams) {
     return NextResponse.json({ error: `Subscription upsert failed: ${subErr.message}` }, { status: 500 });
   }
 
-  const { error: revErr } = await admin.from("revenue_events").insert({
-    user_id: row.user_id,
-    membership_request_id: id,
-    plan_type: plan,
-    amount_npr: amountNpr,
-    payment_method: paymentMethod,
-    event_type: "membership_payment",
-    kind: "subscription",
-    created_at: now,
-    external_ref: `membership_request:${id}`,
-  });
+  // Idempotent ledger write: unique on membership_request_id prevents duplicate paid rows.
+  const { data: existingRev } = await admin
+    .from("revenue_events")
+    .select("id")
+    .eq("membership_request_id", id)
+    .maybeSingle();
 
-  if (revErr) {
-    return NextResponse.json({ error: `Revenue log failed: ${revErr.message}` }, { status: 500 });
+  if (!existingRev) {
+    const ledgerId = randomUUID();
+    const purchaseType = await resolvePurchaseTypeForWrite(admin, row.user_id, plan);
+    const extras = buildMembershipPaymentLedgerExtras({
+      ledgerIdForReceipt: ledgerId,
+      plan,
+      amountNpr,
+      paymentMethod: paymentMethod as MembershipPaymentMethod,
+      periodStartIso: periodStart,
+      periodEndIso: periodEnd,
+      purchaseType,
+    });
+    const typedMethod = paymentMethod as MembershipPaymentMethod;
+    const baseRow = {
+      id: ledgerId,
+      user_id: row.user_id,
+      membership_request_id: id,
+      plan_type: plan,
+      amount_npr: amountNpr,
+      payment_method: typedMethod,
+      event_type: "membership_payment" as const,
+      kind: "subscription" as const,
+      created_at: now,
+      external_ref: `membership_request:${id}`,
+    };
+    let revErr = (await admin.from("revenue_events").insert({ ...baseRow, ...extras })).error;
+    if (revErr && isMissingBillingColumnError(revErr.message)) {
+      revErr = (await admin.from("revenue_events").insert(baseRow)).error;
+    }
+    if (revErr) {
+      // Unique violation = concurrent duplicate callback; treat as success if row exists.
+      const duplicate =
+        revErr.code === "23505" ||
+        /duplicate|unique/i.test(revErr.message);
+      if (!duplicate) {
+        return NextResponse.json({ error: `Revenue log failed: ${revErr.message}` }, { status: 500 });
+      }
+    }
   }
 
   // Member notification — only after approval + ledger writes succeed. Deduped by request id.

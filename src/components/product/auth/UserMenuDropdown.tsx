@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, BadgeCheck, Brain, ChevronDown, Gem, LayoutDashboard, Lock, LogOut, Settings, Shield, UserRound, Activity } from "lucide-react";
+import { BarChart3, BadgeCheck, Brain, ChevronDown, CreditCard, Gem, LayoutDashboard, Lock, LogOut, Settings, Shield, UserRound, Activity } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ProfileAvatarImage } from "@/components/profile/ProfileAvatarImage";
@@ -160,6 +160,15 @@ export function UserMenuDropdown({ variant = "light" }: UserMenuDropdownProps) {
           >
             <Gem size={16} className="shrink-0" />
             <span className="min-w-0 break-words">Membership</span>
+          </Link>
+          <Link
+            href="/dashboard/subscription-billing"
+            role="menuitem"
+            className={`flex min-w-0 items-center gap-2 px-4 py-2.5 text-sm font-bold transition ${hoverRow}`}
+            onClick={close}
+          >
+            <CreditCard size={16} className="shrink-0" />
+            <span className="min-w-0 break-words">Subscription & Billing</span>
           </Link>
           <Link
             href="/dashboard/settings"

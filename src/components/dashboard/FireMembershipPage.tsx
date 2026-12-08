@@ -925,6 +925,12 @@ export function FireMembershipPage() {
           </div>
           <div className="flex flex-col gap-3 sm:flex-row lg:flex-col lg:items-end">
             <Link
+              href="/dashboard/subscription-billing"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-5 py-3 text-sm font-black text-emerald-100 transition hover:bg-emerald-500/20"
+            >
+              Subscription & Billing
+            </Link>
+            <Link
               href="/portfolio"
               className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-white/15 px-5 py-3 text-sm font-black text-white transition hover:bg-white/5"
             >
@@ -1368,9 +1374,17 @@ export function FireMembershipPage() {
           <h3 className="text-sm font-black uppercase tracking-[0.12em] text-emerald-300/70">Billing & renewals</h3>
           <p className="mt-3 text-sm leading-relaxed text-zinc-300">
             {isSupabaseConfigured()
-              ? "QR payments are verified manually. Stripe checkout and webhooks can be added later for automatic renewals — your subscription row is already prepared when an admin approves."
+              ? "QR payments are verified manually by admin review. View lifetime payment history, receipts, and membership dates on Subscription & Billing."
               : "Stripe Checkout, webhooks for renewals, and the customer portal will activate before public billing. Until then, tier selection here keeps product gates in sync in this browser."}
           </p>
+          {isSupabaseConfigured() ? (
+            <Link
+              href="/dashboard/subscription-billing"
+              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 text-sm font-black text-emerald-100 transition hover:bg-emerald-500/20"
+            >
+              Open Subscription & Billing
+            </Link>
+          ) : null}
         </div>
       </div>
 

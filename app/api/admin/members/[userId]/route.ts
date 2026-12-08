@@ -1,9 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { addDays } from "date-fns";
 import { NextResponse } from "next/server";
 import { MEMBER_PERMANENT_DELETE_CONFIRMATION } from "@/lib/admin/member-permanent-delete-phrase";
 import { insertAdminMemberCrmEvent } from "@/lib/admin/member-crm-events";
 import { requireAdminApi, requireSuperAdminApi } from "@/lib/admin/verify-admin-api";
 import type { FireMembershipTier } from "@/lib/fire-membership";
+import {
+  buildMembershipPaymentLedgerExtras,
+  isMissingBillingColumnError,
+} from "@/lib/membership-billing/ledger-enrichment";
+import { resolvePurchaseTypeForWrite } from "@/lib/membership-billing/resolve-purchase-type-for-write";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/admin";
 import {
   getMembershipByUserId,
@@ -381,18 +387,43 @@ export async function PATCH(request: Request, ctx: RouteParams) {
     }
   }
 
-  const { error: revErr } = await admin.from("revenue_events").insert({
+  const ledgerId = randomUUID();
+  const renewPlan: "premium" | "elite" = plan === "elite" ? "elite" : "premium";
+  const baseRenewRow = {
+    id: ledgerId,
     user_id: userId,
     amount_npr: amountNpr,
-    kind: amountNpr > 0 ? "subscription" : "adjustment",
+    kind: amountNpr > 0 ? ("subscription" as const) : ("adjustment" as const),
     note: `Admin membership renewal (+${extendDays}d)${amountNpr > 0 ? "" : "; NPR amount not recorded"}`,
     external_ref: `admin_renew:${adminUserId}:${nowIso}`,
-    event_type: null,
-    plan_type: plan,
-    payment_method: null,
-    membership_request_id: null,
+    event_type: null as null,
+    plan_type: renewPlan,
+    payment_method: null as null,
+    membership_request_id: null as null,
     created_at: nowIso,
-  });
+  };
+
+  let revErr;
+  if (amountNpr > 0) {
+    const purchaseType = await resolvePurchaseTypeForWrite(admin, userId, renewPlan);
+    const periodStartIso = startFrom.toISOString();
+    const extras = buildMembershipPaymentLedgerExtras({
+      ledgerIdForReceipt: ledgerId,
+      plan: renewPlan,
+      amountNpr,
+      paymentMethod: null,
+      periodStartIso,
+      periodEndIso: newEndIso,
+      purchaseType,
+    });
+    revErr = (await admin.from("revenue_events").insert({ ...baseRenewRow, ...extras })).error;
+    if (revErr && isMissingBillingColumnError(revErr.message)) {
+      revErr = (await admin.from("revenue_events").insert(baseRenewRow)).error;
+    }
+  } else {
+    // Complimentary / zero-amount renewals stay as adjustments — not counted as paid.
+    revErr = (await admin.from("revenue_events").insert(baseRenewRow)).error;
+  }
 
   if (revErr) {
     return NextResponse.json({ error: `Revenue log failed: ${revErr.message}` }, { status: 500 });

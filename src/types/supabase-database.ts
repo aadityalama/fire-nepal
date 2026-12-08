@@ -1227,6 +1227,14 @@ export type Database = {
           plan_type: "premium" | "elite" | null;
           payment_method: "khalti_qr" | "esewa_qr" | "global_ime_qr" | null;
           event_type: "membership_payment" | null;
+          receipt_number: string | null;
+          currency: string | null;
+          payment_status: "paid" | "pending" | "failed" | "cancelled" | "refunded" | null;
+          purchase_type: "new_subscription" | "renewal" | "upgrade" | null;
+          period_start: string | null;
+          period_end: string | null;
+          original_amount_npr: number | null;
+          discount_amount_npr: number | null;
         };
         Insert: {
           id?: string;
@@ -1240,6 +1248,14 @@ export type Database = {
           plan_type?: "premium" | "elite" | null;
           payment_method?: "khalti_qr" | "esewa_qr" | "global_ime_qr" | null;
           event_type?: "membership_payment" | null;
+          receipt_number?: string | null;
+          currency?: string | null;
+          payment_status?: "paid" | "pending" | "failed" | "cancelled" | "refunded" | null;
+          purchase_type?: "new_subscription" | "renewal" | "upgrade" | null;
+          period_start?: string | null;
+          period_end?: string | null;
+          original_amount_npr?: number | null;
+          discount_amount_npr?: number | null;
         };
         Update: {
           user_id?: string | null;
@@ -1252,6 +1268,14 @@ export type Database = {
           plan_type?: "premium" | "elite" | null;
           payment_method?: "khalti_qr" | "esewa_qr" | "global_ime_qr" | null;
           event_type?: "membership_payment" | null;
+          receipt_number?: string | null;
+          currency?: string | null;
+          payment_status?: "paid" | "pending" | "failed" | "cancelled" | "refunded" | null;
+          purchase_type?: "new_subscription" | "renewal" | "upgrade" | null;
+          period_start?: string | null;
+          period_end?: string | null;
+          original_amount_npr?: number | null;
+          discount_amount_npr?: number | null;
         };
         Relationships: [];
       };

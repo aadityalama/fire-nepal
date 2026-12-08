@@ -12,6 +12,7 @@ import {
   Lock,
   PanelLeft,
   PanelLeftClose,
+  Receipt,
   Settings2,
   Shield,
   Sparkles,
@@ -29,6 +30,7 @@ import { useFireMembership } from "@/contexts/FireMembershipContext";
 import { hasActivePaidMembership } from "@/lib/fire-membership";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 
+/** Full sidebar destinations (desktop). */
 const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutGrid },
   { href: "/dashboard/profile", label: "My Profile", icon: UserRound },
@@ -39,6 +41,19 @@ const NAV: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/dashboard/security", label: "Security", icon: Shield },
   { href: "/dashboard/membership", label: "Plans & Billing", icon: CreditCard },
   { href: "/dashboard/membership", label: "Membership", icon: BadgeCheck },
+  { href: "/dashboard/subscription-billing", label: "Subscription & Billing", icon: Receipt },
+  { href: "/dashboard/settings", label: "Settings", icon: Settings2 },
+];
+
+/**
+ * Compact iPhone/Android bottom bar — curated subset with short labels.
+ * Full destinations remain available via sidebar (desktop) and in-page links.
+ */
+const MOBILE_NAV: { href: string; label: string; icon: LucideIcon }[] = [
+  { href: "/dashboard", label: "Home", icon: LayoutGrid },
+  { href: "/dashboard/profile", label: "Profile", icon: UserRound },
+  { href: "/dashboard/membership", label: "Plans", icon: BadgeCheck },
+  { href: "/dashboard/subscription-billing", label: "Billing", icon: Receipt },
   { href: "/dashboard/settings", label: "Settings", icon: Settings2 },
 ];
 
@@ -69,6 +84,7 @@ function DashboardMembershipUpsell() {
   const { resolvedTheme } = useFireTheme();
   const light = resolvedTheme === "light";
   if (pathname?.startsWith("/dashboard/membership")) return null;
+  if (pathname?.startsWith("/dashboard/subscription-billing")) return null;
   if (pathname?.startsWith("/dashboard/ai-coach")) return null;
 
   if (pendingMembershipRequest && !hasActivePaidMembership(record)) {
@@ -318,40 +334,44 @@ export function FireDashboardShell({ children }: { children: ReactNode }) {
         </main>
 
         <nav
-          className={`fixed bottom-0 left-0 right-0 z-30 flex border-t px-2 py-2 backdrop-blur-xl lg:hidden ${
+          aria-label="Mobile dashboard"
+          className={`fixed bottom-0 left-0 right-0 z-30 border-t px-1 pt-1.5 backdrop-blur-xl lg:hidden ${
             light ? "border-emerald-200/50 bg-white/95" : "border-emerald-500/15 bg-[#030806]/95"
           }`}
+          style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom, 0px))" }}
         >
-          {NAV.map((item) => {
-            const active = navActive(item.href, pathname);
-            return (
-              <Link
-                key={`${item.href}-${item.label}`}
-                href={item.href}
-                className={`flex flex-1 flex-col items-center gap-0.5 rounded-lg py-2 text-[10px] font-black uppercase tracking-wide ${
-                  active
-                    ? light
-                      ? "text-emerald-700"
-                      : "text-emerald-300"
-                    : light
-                      ? "text-slate-500"
-                      : "text-zinc-500"
-                }`}
-              >
-                <item.icon size={18} />
-                {item.label}
-              </Link>
-            );
-          })}
-          <Link
-            href="/hub"
-            className={`flex flex-1 flex-col items-center gap-0.5 rounded-lg py-2 text-[10px] font-black uppercase tracking-wide ${
-              light ? "text-slate-500" : "text-zinc-500"
-            }`}
-          >
-            <LayoutGrid size={18} />
-            Hub
-          </Link>
+          <div className="mx-auto flex max-w-lg items-stretch justify-between gap-0.5">
+            {MOBILE_NAV.map((item) => {
+              const active = navActive(item.href, pathname);
+              return (
+                <Link
+                  key={`mobile-${item.href}-${item.label}`}
+                  href={item.href}
+                  className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1.5 text-[9px] font-black uppercase leading-tight tracking-wide touch-manipulation ${
+                    active
+                      ? light
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-emerald-500/15 text-emerald-300"
+                      : light
+                        ? "text-slate-500"
+                        : "text-zinc-500"
+                  }`}
+                >
+                  <item.icon size={18} className="shrink-0" strokeWidth={2.25} />
+                  <span className="max-w-full truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+            <Link
+              href="/hub"
+              className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1.5 text-[9px] font-black uppercase leading-tight tracking-wide touch-manipulation ${
+                light ? "text-slate-500" : "text-zinc-500"
+              }`}
+            >
+              <LayoutGrid size={18} className="shrink-0" strokeWidth={2.25} />
+              <span className="max-w-full truncate">Hub</span>
+            </Link>
+          </div>
         </nav>
       </div>
     </div>
