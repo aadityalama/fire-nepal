@@ -3,6 +3,7 @@
 import { PieChart, Plus, Save, X } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { computeBudgetPlannerMonthlyTotal } from "@/lib/budget/monthly-total";
 import type { BudgetRecord } from "@/lib/budget/types";
 
 function formatNpr(amount: number) {
@@ -137,7 +138,7 @@ export function BudgetAllocationManager({
         amountInput: String(Math.round(budget.monthlyBudgetNpr)),
       })),
     );
-    setTotalBudget(sorted.reduce((sum, budget) => sum + Math.max(0, Math.round(budget.monthlyBudgetNpr)), 0));
+    setTotalBudget(computeBudgetPlannerMonthlyTotal(sorted));
   }, [open, budgets]);
 
   useEffect(() => {

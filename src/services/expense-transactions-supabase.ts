@@ -13,6 +13,11 @@ import {
 } from "@/lib/transaction-history-types";
 import type { Database, Json } from "@/types/supabase-database";
 import { ensureAuthenticatedWorkspace } from "@/services/workspace-supabase";
+import {
+  mergeWorkspaceMetaIntoMetadata,
+  type ExpenseTransactionPaymentMetaSource,
+} from "@/lib/expense-workspace/expense-payment-persistence";
+import type { ExpenseWorkspaceMeta } from "@/lib/expense-workspace-ui";
 
 type Client = SupabaseClient<Database>;
 
@@ -408,6 +413,84 @@ export async function listPersistedPersonalExpenses(
   }
 
   return (data ?? []).map(rowToTransaction);
+}
+
+export async function getExpenseTransactionByLocalId(
+  client: Client,
+  userId: string,
+  localExpenseId: number,
+): Promise<ExpenseTransactionRow | null> {
+  const workspace = await ensureAuthenticatedWorkspace(client, userId, "expense-transaction-by-local-id");
+  if (!workspace) return null;
+
+  const { data, error } = await client
+    .from("expense_transactions")
+    .select(TRANSACTION_COLUMNS)
+    .eq("workspace_id", workspace.id)
+    .eq("local_expense_id", localExpenseId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (error) {
+    throwHistoryError(
+      "expense-transaction-by-local-id",
+      error,
+      "Could not load expense transaction for payment update.",
+    );
+  }
+  return data ? rowToTransaction(data) : null;
+}
+
+/**
+ * Persist Expense Command Center workspace meta (including paidAt) into
+ * expense_transactions.metadata. Throws when the row is missing or update fails.
+ */
+export async function persistExpenseWorkspaceMetaByLocalId(
+  client: Client,
+  userId: string,
+  localExpenseId: number,
+  meta: ExpenseWorkspaceMeta,
+  actorName?: string | null,
+): Promise<ExpenseTransactionRow> {
+  const existing = await getExpenseTransactionByLocalId(client, userId, localExpenseId);
+  if (!existing) {
+    throw new ExpenseTransactionHistoryError(
+      "Expense was not found in Supabase. Save the expense first, then mark it paid.",
+      "expense-workspace-meta-persist-missing",
+    );
+  }
+
+  const nextMetadata = mergeWorkspaceMetaIntoMetadata(
+    (existing.metadata ?? {}) as Record<string, unknown>,
+    meta,
+  );
+
+  const updated = await updateExpenseTransaction(
+    client,
+    userId,
+    existing.id,
+    { metadata: nextMetadata },
+    actorName,
+  );
+
+  if (!updated) {
+    throw new ExpenseTransactionHistoryError(
+      "Could not persist payment status to Supabase.",
+      "expense-workspace-meta-persist-update",
+    );
+  }
+
+  return updated;
+}
+
+export function toPaymentMetaSources(rows: ExpenseTransactionRow[]): ExpenseTransactionPaymentMetaSource[] {
+  return rows.map((row) => ({
+    local_expense_id: row.local_expense_id,
+    metadata: (row.metadata ?? {}) as Record<string, unknown>,
+    description: row.description,
+    amount: row.amount,
+    transaction_date: row.transaction_date,
+  }));
 }
 
 export async function getTransactionAuditLog(
