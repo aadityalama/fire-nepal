@@ -266,9 +266,21 @@ export function buildNotifications(
   return notifications.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
+/** @deprecated Prefer aggregateExpenseDashboard — counts all rows in month, including unpaid. */
 export function monthSpending(expenses: Expense[], monthKey: string) {
   return expenses
     .filter((expense) => expense.date.startsWith(monthKey))
+    .reduce((sum, expense) => sum + expense.amount, 0);
+}
+
+/** Paid-only month total using expense.date reporting semantics. */
+export function paidMonthSpending(
+  expenses: Expense[],
+  metaMap: Record<number, ExpenseWorkspaceMeta>,
+  monthKey: string,
+) {
+  return expenses
+    .filter((expense) => expense.date.startsWith(monthKey) && Boolean(metaMap[expense.id]?.paidAt) && !metaMap[expense.id]?.cancelled)
     .reduce((sum, expense) => sum + expense.amount, 0);
 }
 
@@ -358,35 +370,45 @@ export function buildCommandCenterInsights(input: {
   monthTotal: number;
   categories: Array<{ category: string; total: number }>;
   budgetTotalMonthly: number | null;
+  /** Prefer precomputed budget-applicable usage so insights match dashboard cards. */
+  budgetUsagePercent?: number | null;
   upcomingThisWeekCount: number;
 }): CommandCenterInsight[] {
-  const { expenses, metaMap, selectedMonthKey, monthTotal, categories, budgetTotalMonthly, upcomingThisWeekCount } =
-    input;
+  const {
+    expenses,
+    metaMap,
+    selectedMonthKey,
+    monthTotal,
+    categories,
+    budgetTotalMonthly,
+    budgetUsagePercent,
+    upcomingThisWeekCount,
+  } = input;
   const insights: CommandCenterInsight[] = [];
 
   const [year, month] = selectedMonthKey.split("-").map(Number);
   const previous = new Date(year, month - 2, 1);
   const previousMonthKey = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}`;
-  const previousTotal = monthSpending(expenses, previousMonthKey);
+  const previousTotal = paidMonthSpending(expenses, metaMap, previousMonthKey);
 
   if (previousTotal > 0) {
     const change = Math.round(((monthTotal - previousTotal) / previousTotal) * 100);
     if (change <= -1) {
       insights.push({
         id: "vs-last-month-down",
-        message: `You spent ${Math.abs(change)}% less than last month.`,
+        message: `You spent ${Math.abs(change)}% less than last month (paid).`,
         tone: "positive",
       });
     } else if (change >= 1) {
       insights.push({
         id: "vs-last-month-up",
-        message: `You spent ${change}% more than last month.`,
+        message: `You spent ${change}% more than last month (paid).`,
         tone: "warning",
       });
     } else {
       insights.push({
         id: "vs-last-month-flat",
-        message: "Spending is about the same as last month.",
+        message: "Paid spending is about the same as last month.",
         tone: "neutral",
       });
     }
@@ -396,7 +418,7 @@ export function buildCommandCenterInsights(input: {
   if (top && top.total > 0) {
     insights.push({
       id: "top-category",
-      message: `${getFinanceCategoryLabel(top.category)} is your highest spending category.`,
+      message: `${getFinanceCategoryLabel(top.category)} is your highest paid spending category.`,
       tone: "info",
     });
   }
@@ -404,18 +426,24 @@ export function buildCommandCenterInsights(input: {
   const investment = categories.find((item) => normalizeFinanceCategory(item.category) === "Investment");
   if (investment && investment.total > 0) {
     const prevInvestment = expenses
-      .filter((expense) => expense.date.startsWith(previousMonthKey) && normalizeFinanceCategory(expense.category) === "Investment")
+      .filter(
+        (expense) =>
+          expense.date.startsWith(previousMonthKey) &&
+          normalizeFinanceCategory(expense.category) === "Investment" &&
+          Boolean(metaMap[expense.id]?.paidAt) &&
+          !metaMap[expense.id]?.cancelled,
+      )
       .reduce((sum, expense) => sum + expense.amount, 0);
     if (prevInvestment > 0 && investment.total > prevInvestment) {
       insights.push({
         id: "investment-up",
-        message: "Investment increased this month.",
+        message: "Investment transfers increased this period.",
         tone: "positive",
       });
     } else if (prevInvestment <= 0) {
       insights.push({
         id: "investment-active",
-        message: "Investment contributions are active this month.",
+        message: "Investment transfers are active in this period.",
         tone: "positive",
       });
     }
@@ -429,7 +457,14 @@ export function buildCommandCenterInsights(input: {
     });
   }
 
-  if (budgetTotalMonthly != null && budgetTotalMonthly > 0) {
+  if (budgetUsagePercent != null && Number.isFinite(budgetUsagePercent)) {
+    const usage = Math.max(0, Math.round(budgetUsagePercent));
+    insights.push({
+      id: "budget-usage",
+      message: `Budget usage is ${usage}% (budget-applicable paid).`,
+      tone: usage >= 90 ? "warning" : usage >= 70 ? "info" : "positive",
+    });
+  } else if (budgetTotalMonthly != null && budgetTotalMonthly > 0) {
     const usage = Math.round((monthTotal / budgetTotalMonthly) * 100);
     insights.push({
       id: "budget-usage",
