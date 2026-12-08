@@ -4,6 +4,13 @@ import { FIRE_NEPAL_CANONICAL_ORIGIN } from "@/lib/brand/site-seo";
 import { resolveApprovalEmailLogoUrl } from "@/lib/membership-approval-email/email-templates";
 import { resolveResendFromAddress, sendEmailViaResend } from "@/lib/resend-api";
 
+/**
+ * Stable public logo for transactional security emails.
+ * Must be non-redirecting HTTPS that returns HTTP 200 + image/png (email clients
+ * often fail on apex→www 307s and Vercel preview SSO URLs).
+ */
+export const FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL = `${FIRE_NEPAL_CANONICAL_ORIGIN}/email-logo.png`;
+
 const LOG_PREFIX = "[FIRE Nepal auth][password-reset-email]";
 
 export type SendPasswordResetEmailResult =
@@ -54,12 +61,13 @@ export async function sendPasswordChangedSecurityNotice(params: {
     return { ok: true, skipped: "resend_not_configured" };
   }
 
-  const origin = (params.siteOrigin || FIRE_NEPAL_CANONICAL_ORIGIN).replace(/\/+$/, "");
+  // Always use the canonical production origin for links + logo so preview
+  // deployments and FIRE_NEPAL_LOGO_URL apex redirects cannot break the image.
   const built = buildPasswordChangedSecurityEmail({
     toEmail: params.toEmail,
     changedAtIso: new Date().toISOString(),
-    logoUrl: resolveApprovalEmailLogoUrl(origin),
-    signInUrl: `${origin}/login`,
+    logoUrl: FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL,
+    signInUrl: `${FIRE_NEPAL_CANONICAL_ORIGIN}/login`,
   });
   const masked = maskEmailForLogs(params.toEmail);
   console.info(`${LOG_PREFIX} security_notice_attempt`, JSON.stringify({ to: masked }));

@@ -222,7 +222,9 @@ export function buildPasswordChangedSecurityEmail(params: {
   logoUrl?: string;
   signInUrl?: string;
 }): { subject: string; html: string; text: string } {
-  const logoUrl = params.logoUrl ?? resolveApprovalEmailLogoUrl(FIRE_NEPAL_CANONICAL_ORIGIN);
+  // Prefer an explicit absolute www logo. Do not fall back to FIRE_NEPAL_LOGO_URL /
+  // preview origins — those can 307 (apex) or SSO-gate and break email clients.
+  const logoUrl = params.logoUrl ?? `${FIRE_NEPAL_CANONICAL_ORIGIN}/email-logo.png`;
   const signInUrl = params.signInUrl ?? `${FIRE_NEPAL_CANONICAL_ORIGIN}/login`;
   const when = params.changedAtIso
     ? new Intl.DateTimeFormat("en", {

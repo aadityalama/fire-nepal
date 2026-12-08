@@ -3,6 +3,12 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { Database } from "@/types/supabase-database";
+import { getAuthSecret } from "@/auth/server/env";
+import {
+  RECOVERY_AUTHORIZATION_COOKIE,
+  buildRecoveryAuthorizationCookie,
+  recoveryAuthorizationCookieOptions,
+} from "@/auth/server/recovery-authorization-cookie";
 import { sendAdminNewUserEmail } from "@/lib/admin-notifications";
 import { sanitizeInternalNextPath } from "@/lib/auth-redirect";
 import { PASSWORD_RECOVERY_SET_PATH } from "@/lib/auth/password-recovery";
@@ -165,5 +171,33 @@ export async function GET(request: Request) {
   const safeNext = isRecoverySetPassword
     ? PASSWORD_RECOVERY_SET_PATH
     : sanitizeInternalNextPath(next, "/hub");
-  return NextResponse.redirect(new URL(safeNext, url.origin));
+
+  const redirectResponse = NextResponse.redirect(new URL(safeNext, url.origin));
+
+  // Mint recovery-authorization proof only for genuine recovery destinations.
+  // A normal login/signup callback must not unlock password completion.
+  if (isRecoverySetPassword) {
+    try {
+      const {
+        data: { user: recoveryUser },
+      } = await supabase.auth.getUser();
+      if (recoveryUser?.id && recoveryUser.email) {
+        const { cookieValue, expMs } = buildRecoveryAuthorizationCookie({
+          secret: getAuthSecret(),
+          userId: recoveryUser.id,
+          email: recoveryUser.email,
+        });
+        redirectResponse.cookies.set(
+          RECOVERY_AUTHORIZATION_COOKIE,
+          cookieValue,
+          recoveryAuthorizationCookieOptions(expMs),
+        );
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("[auth] callback recovery authorization cookie skipped:", msg.slice(0, 200));
+    }
+  }
+
+  return redirectResponse;
 }

@@ -1,8 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getAuthSecret } from "@/auth/server/env";
+import {
+  RECOVERY_AUTHORIZATION_COOKIE,
+  clearRecoveryAuthorizationCookieOptions,
+  parseRecoveryAuthorizationCookie,
+  recoveryAuthorizationMatchesUser,
+} from "@/auth/server/recovery-authorization-cookie";
 import { maskEmailForLogs } from "@/lib/auth/password-recovery";
 import { sendPasswordChangedSecurityNotice } from "@/auth/server/password-reset-email";
 import { checkRateLimit } from "@/lib/api/rate-limit";
-import { getSiteOriginForServerAuthRedirect } from "@/lib/public-site-url";
 import { FORM_MESSAGES } from "@/lib/ux/form-messages";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -15,7 +21,8 @@ type Body = { password?: string; confirmPassword?: string };
 
 /**
  * Updates the password for an authenticated recovery session via Supabase Auth `updateUser`.
- * Requires a prior recovery OTP verification or recovery email-link session — no email/OTP in body.
+ * Requires a signed recovery-authorization cookie from OTP verify or recovery email-link
+ * callback — a normal logged-in session alone is not enough.
  */
 export async function POST(req: NextRequest) {
   if (!isSupabaseConfigured()) {
@@ -51,7 +58,28 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: FORM_MESSAGES.passwordsMismatch }, { status: 400 });
   }
 
+  const clearRecoveryCookie = (res: NextResponse) => {
+    res.cookies.set(RECOVERY_AUTHORIZATION_COOKIE, "", clearRecoveryAuthorizationCookieOptions());
+  };
+
   try {
+    const recoveryProof = parseRecoveryAuthorizationCookie(
+      req.cookies.get(RECOVERY_AUTHORIZATION_COOKIE)?.value,
+      getAuthSecret(),
+    );
+    if (!recoveryProof) {
+      console.info(LOG_PREFIX, JSON.stringify({ event: "unauthorized_no_recovery_proof" }));
+      const res = NextResponse.json(
+        {
+          error: "Your reset session expired or is invalid. Verify your email code or open the reset link again.",
+          code: "recovery_required",
+        },
+        { status: 401 },
+      );
+      clearRecoveryCookie(res);
+      return res;
+    }
+
     const supabase = await createServerSupabaseClient();
     const {
       data: { user },
@@ -60,13 +88,34 @@ export async function POST(req: NextRequest) {
 
     if (userError || !user) {
       console.info(LOG_PREFIX, JSON.stringify({ event: "unauthorized_no_session" }));
-      return NextResponse.json(
+      const res = NextResponse.json(
         {
           error: "Your reset session expired or is invalid. Verify your email code or open the reset link again.",
           code: "unauthorized",
         },
         { status: 401 },
       );
+      clearRecoveryCookie(res);
+      return res;
+    }
+
+    if (!recoveryAuthorizationMatchesUser(recoveryProof, user)) {
+      console.info(
+        LOG_PREFIX,
+        JSON.stringify({
+          event: "unauthorized_recovery_mismatch",
+          email: maskEmailForLogs(user.email ?? ""),
+        }),
+      );
+      const res = NextResponse.json(
+        {
+          error: "Your reset session expired or is invalid. Verify your email code or open the reset link again.",
+          code: "recovery_mismatch",
+        },
+        { status: 401 },
+      );
+      clearRecoveryCookie(res);
+      return res;
     }
 
     const { error: updateError } = await supabase.auth.updateUser({ password });
@@ -93,10 +142,9 @@ export async function POST(req: NextRequest) {
       }),
     );
 
-    const origin = getSiteOriginForServerAuthRedirect(req);
     if (user.email) {
       try {
-        await sendPasswordChangedSecurityNotice({ toEmail: user.email, siteOrigin: origin });
+        await sendPasswordChangedSecurityNotice({ toEmail: user.email });
       } catch (e) {
         const m = e instanceof Error ? e.message : String(e);
         console.error(LOG_PREFIX, JSON.stringify({ event: "security_notice_exception", message: m.slice(0, 200) }));
@@ -115,10 +163,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       ok: true as const,
       message: "Password reset successful. Sign in with your new password.",
     });
+    clearRecoveryCookie(res);
+    return res;
   } catch (e) {
     const message = e instanceof Error ? e.message : "Could not update password.";
     console.error(LOG_PREFIX, JSON.stringify({ event: "complete_exception", message: message.slice(0, 200) }));

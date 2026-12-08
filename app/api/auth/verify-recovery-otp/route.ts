@@ -1,4 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getAuthSecret } from "@/auth/server/env";
+import {
+  RECOVERY_AUTHORIZATION_COOKIE,
+  buildRecoveryAuthorizationCookie,
+  recoveryAuthorizationCookieOptions,
+} from "@/auth/server/recovery-authorization-cookie";
 import {
   PASSWORD_RECOVERY_VERIFY_MAX_PER_WINDOW,
   PASSWORD_RECOVERY_VERIFY_WINDOW_MS,
@@ -133,11 +139,18 @@ export async function POST(req: NextRequest) {
       }),
     );
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       ok: true as const,
       email,
       userId: data.user.id,
     });
+    const { cookieValue, expMs } = buildRecoveryAuthorizationCookie({
+      secret: getAuthSecret(),
+      userId: data.user.id,
+      email: data.user.email || email,
+    });
+    res.cookies.set(RECOVERY_AUTHORIZATION_COOKIE, cookieValue, recoveryAuthorizationCookieOptions(expMs));
+    return res;
   } catch (e) {
     const message = e instanceof Error ? e.message : "Verification failed.";
     console.error(LOG_PREFIX, JSON.stringify({ event: "verify_exception", message: message.slice(0, 200) }));

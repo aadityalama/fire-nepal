@@ -121,9 +121,53 @@ test("password-changed security notice never includes secrets", () => {
   assert.match(built.html, /member@example\.com/);
   assert.match(built.html, /Security notification/i);
   assert.match(built.html, /no passwords or codes are included/i);
+  assert.match(built.html, /https:\/\/www\.firenepal\.com\/email-logo\.png/);
   assert.doesNotMatch(built.html, /password=|token=/i);
   assert.doesNotMatch(built.text, /password=|Bearer |eyJ/);
   assert.doesNotMatch(built.subject, /\d{6}/);
+});
+
+test("password-changed default logo uses canonical www email-logo (not apex/preview)", () => {
+  const built = buildPasswordChangedSecurityEmail({
+    toEmail: "member@example.com",
+  });
+  assert.match(built.html, /src="https:\/\/www\.firenepal\.com\/email-logo\.png"/);
+  assert.doesNotMatch(built.html, /https:\/\/firenepal\.com\/logo\.png/);
+  assert.doesNotMatch(built.html, /vercel\.app\/email-logo/);
+});
+
+test("recovery authorization cookie gates password completion", async () => {
+  const {
+    buildRecoveryAuthorizationCookie,
+    parseRecoveryAuthorizationCookie,
+    recoveryAuthorizationMatchesUser,
+  } = await import("../src/auth/server/recovery-authorization-cookie.ts");
+  const secret = "test-recovery-secret";
+  const { cookieValue } = buildRecoveryAuthorizationCookie({
+    secret,
+    userId: "user-1",
+    email: "Ada@FireNepal.com",
+  });
+  const parsed = parseRecoveryAuthorizationCookie(cookieValue, secret);
+  assert.ok(parsed);
+  assert.equal(parsed.userId, "user-1");
+  assert.equal(parsed.email, "ada@firenepal.com");
+  assert.equal(recoveryAuthorizationMatchesUser(parsed, { id: "user-1", email: "ada@firenepal.com" }), true);
+  assert.equal(recoveryAuthorizationMatchesUser(parsed, { id: "user-2", email: "ada@firenepal.com" }), false);
+  assert.equal(recoveryAuthorizationMatchesUser(parsed, { id: "user-1", email: "other@firenepal.com" }), false);
+  assert.equal(parseRecoveryAuthorizationCookie("tampered.payload", secret), null);
+  assert.equal(parseRecoveryAuthorizationCookie(undefined, secret), null);
+});
+
+test("public password-changed logo URL returns HTTP 200 PNG", async () => {
+  const { FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL } = await import("../src/auth/server/password-reset-email.ts");
+  assert.equal(FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL, "https://www.firenepal.com/email-logo.png");
+  const res = await fetch(FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL, { redirect: "manual" });
+  assert.equal(res.status, 200, `expected 200, got ${res.status}`);
+  const ctype = res.headers.get("content-type") || "";
+  assert.match(ctype, /image\/png/i);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  assert.equal(bytes.subarray(0, 8).compare(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 0);
 });
 
 test("scorePassword enforces existing 6-char minimum ladder", () => {
