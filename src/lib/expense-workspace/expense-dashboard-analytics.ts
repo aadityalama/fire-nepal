@@ -443,12 +443,9 @@ export function aggregateExpenseDashboard(input: AggregateExpenseDashboardInput)
     }
   }
 
+  // All Time mixes unbounded history with a single-year budget basis — leave usage/remaining unset.
   const budgetBasis =
-    period.mode === "monthly"
-      ? monthlyBudgetNpr
-      : period.mode === "yearly"
-        ? yearlyBudgetNpr
-        : yearlyBudgetNpr;
+    period.mode === "monthly" ? monthlyBudgetNpr : period.mode === "yearly" ? yearlyBudgetNpr : null;
 
   const budgetUsagePercent =
     budgetBasis != null && budgetBasis > 0
@@ -460,15 +457,17 @@ export function aggregateExpenseDashboard(input: AggregateExpenseDashboardInput)
   const breakdownYear =
     period.mode === "monthly" || period.mode === "yearly" ? period.year : now.getFullYear();
 
-  // For all-time category charts we still provide a year breakdown for the current year selector context
-  const monthlyBreakdown = buildMonthlyBreakdownForYear(
-    period.mode === "all_time"
-      ? input.expenses
-          .map((expense) => toPaidExpenseRow(expense, input.metaMap))
-          .filter((row): row is PaidExpenseRow => Boolean(row))
-      : paidUnique,
-    breakdownYear,
-  );
+  // Always build Jan–Dec from year-wide paid rows (deduped), not the period-filtered subset.
+  const yearPaidSeen = new Set<number>();
+  const yearPaidRows: PaidExpenseRow[] = [];
+  for (const expense of input.expenses) {
+    const row = toPaidExpenseRow(expense, input.metaMap);
+    if (!row || !row.monthKey.startsWith(`${breakdownYear}-`)) continue;
+    if (yearPaidSeen.has(row.expense.id)) continue;
+    yearPaidSeen.add(row.expense.id);
+    yearPaidRows.push(row);
+  }
+  const monthlyBreakdown = buildMonthlyBreakdownForYear(yearPaidRows, breakdownYear);
 
   return {
     period,

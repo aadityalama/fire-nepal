@@ -286,3 +286,17 @@ test("current December with only historical paid data shows zero spent and full 
   assert.equal(dec.remainingBudgetNpr, MONTHLY_BUDGET);
   assert.equal(dec.budgetUsagePercent, 0);
 });
+
+test("monthly mode still builds full-year breakdown so other months remain navigable", () => {
+  const dec = aggregate("monthly", { monthKey: "2026-12" });
+  assert.equal(dec.monthlyBreakdown[7].totalPaidNpr, 38_000);
+  assert.equal(dec.monthlyBreakdown[8].totalPaidNpr, 72_000);
+  assert.equal(dec.monthlyBreakdown[11].totalPaidNpr, 0);
+});
+
+test("all-time mode does not mix unbounded history with a single-year budget basis", () => {
+  const allTime = aggregate("all_time");
+  assert.equal(allTime.totalPaidCashOutflowsNpr, 110_000);
+  assert.equal(allTime.budgetUsagePercent, null);
+  assert.equal(allTime.remainingBudgetNpr, null);
+});

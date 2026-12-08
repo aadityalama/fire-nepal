@@ -370,10 +370,20 @@ export function buildCommandCenterInsights(input: {
   monthTotal: number;
   categories: Array<{ category: string; total: number }>;
   budgetTotalMonthly: number | null;
+  /** Prefer precomputed budget-applicable usage so insights match dashboard cards. */
+  budgetUsagePercent?: number | null;
   upcomingThisWeekCount: number;
 }): CommandCenterInsight[] {
-  const { expenses, metaMap, selectedMonthKey, monthTotal, categories, budgetTotalMonthly, upcomingThisWeekCount } =
-    input;
+  const {
+    expenses,
+    metaMap,
+    selectedMonthKey,
+    monthTotal,
+    categories,
+    budgetTotalMonthly,
+    budgetUsagePercent,
+    upcomingThisWeekCount,
+  } = input;
   const insights: CommandCenterInsight[] = [];
 
   const [year, month] = selectedMonthKey.split("-").map(Number);
@@ -447,7 +457,14 @@ export function buildCommandCenterInsights(input: {
     });
   }
 
-  if (budgetTotalMonthly != null && budgetTotalMonthly > 0) {
+  if (budgetUsagePercent != null && Number.isFinite(budgetUsagePercent)) {
+    const usage = Math.max(0, Math.round(budgetUsagePercent));
+    insights.push({
+      id: "budget-usage",
+      message: `Budget usage is ${usage}% (budget-applicable paid).`,
+      tone: usage >= 90 ? "warning" : usage >= 70 ? "info" : "positive",
+    });
+  } else if (budgetTotalMonthly != null && budgetTotalMonthly > 0) {
     const usage = Math.round((monthTotal / budgetTotalMonthly) * 100);
     insights.push({
       id: "budget-usage",

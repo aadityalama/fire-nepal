@@ -307,9 +307,12 @@ export function ExpenseWorkspaceDashboard({
         expenses,
         metaMap,
         selectedMonthKey: reportingPeriod.mode === "monthly" ? reportingPeriod.monthKey : reportingMonthKey,
+        // MoM / category insights use paid cash outflows; budget-usage insight uses applicable spend.
         monthTotal: dashboard.totalPaidCashOutflowsNpr,
         categories: insightCategories,
-        budgetTotalMonthly: monthlyBudgetTotal,
+        budgetTotalMonthly:
+          reportingPeriod.mode === "monthly" ? monthlyBudgetTotal : null,
+        budgetUsagePercent: dashboard.budgetUsagePercent,
         upcomingThisWeekCount,
       }),
     [
@@ -318,6 +321,7 @@ export function ExpenseWorkspaceDashboard({
       reportingPeriod,
       reportingMonthKey,
       dashboard.totalPaidCashOutflowsNpr,
+      dashboard.budgetUsagePercent,
       insightCategories,
       monthlyBudgetTotal,
       upcomingThisWeekCount,
@@ -425,16 +429,18 @@ export function ExpenseWorkspaceDashboard({
         ? "…"
         : metricsFailed
           ? "Unavailable"
-          : dashboard.budgetUsagePercent == null
-            ? "No budget linked"
-            : `${dashboard.budgetUsagePercent}%`,
-      hint:
-        periodMode === "yearly" && dashboard.yearlyBudgetIsEstimate
-          ? "Yearly budget estimate"
           : periodMode === "all_time"
-            ? "Vs current-year budget basis"
+            ? "N/A for All Time"
+            : dashboard.budgetUsagePercent == null
+              ? "No budget linked"
+              : `${dashboard.budgetUsagePercent}%`,
+      hint:
+        periodMode === "all_time"
+          ? "Use Monthly/Yearly for budget %"
+          : periodMode === "yearly" && dashboard.yearlyBudgetIsEstimate
+            ? "Yearly budget estimate"
             : "Budget-applicable paid",
-      muted: !metricsLoading && (metricsFailed || dashboard.budgetUsagePercent == null),
+      muted: !metricsLoading && (metricsFailed || dashboard.budgetUsagePercent == null || periodMode === "all_time"),
     },
     {
       emoji: "💰",
@@ -443,14 +449,18 @@ export function ExpenseWorkspaceDashboard({
         ? "…"
         : metricsFailed
           ? "Unavailable"
-          : dashboard.remainingBudgetNpr == null
-            ? "No budget linked"
-            : formatNpr(dashboard.remainingBudgetNpr),
+          : periodMode === "all_time"
+            ? "N/A for All Time"
+            : dashboard.remainingBudgetNpr == null
+              ? "No budget linked"
+              : formatNpr(dashboard.remainingBudgetNpr),
       hint:
-        dashboard.monthlyBudgetNpr != null
-          ? `Planner monthly ${formatNpr(dashboard.monthlyBudgetNpr)}`
-          : "Link Budget Planner",
-      muted: !metricsLoading && (metricsFailed || dashboard.remainingBudgetNpr == null),
+        periodMode === "all_time"
+          ? "Use Monthly/Yearly vs planner"
+          : dashboard.monthlyBudgetNpr != null
+            ? `Planner monthly ${formatNpr(dashboard.monthlyBudgetNpr)}`
+            : "Link Budget Planner",
+      muted: !metricsLoading && (metricsFailed || dashboard.remainingBudgetNpr == null || periodMode === "all_time"),
     },
   ] as const;
 
