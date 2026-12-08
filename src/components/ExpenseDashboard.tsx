@@ -128,9 +128,18 @@ import {
 import {
   insertExpenseTransaction,
   listPersistedPersonalExpenses,
+  persistExpenseWorkspaceMetaByLocalId,
   softDeleteExpenseTransactionByLocalId,
+  toPaymentMetaSources,
   upsertExpenseTransactionByLocalId,
 } from "@/services/expense-transactions-supabase";
+import {
+  buildMarkPaidMeta,
+  buildUnmarkPaidMeta,
+  hydrateWorkspaceMetaFromTransactions,
+  mergeWorkspaceMetaIntoMetadata,
+  planLocalPaidReconciliation,
+} from "@/lib/expense-workspace/expense-payment-persistence";
 import {
   deleteGroupMemberCascade,
   findSoftDeletedLocalMemberIds,
@@ -1013,6 +1022,55 @@ export function ExpenseDashboard({
           setMembers(remoteMembers.length > 0 ? remoteMembers : ["personal-user"]);
           setProfiles((current) => deriveProfilesFromPersonalTransactions(rows, current).profiles);
         }
+
+        // Hydrate payment/workspace meta from Supabase metadata (authoritative).
+        const localUi = loadExpenseWorkspaceUiState();
+        const sources = toPaymentMetaSources(rows);
+        const hydratedMeta = hydrateWorkspaceMetaFromTransactions(sources, localUi.meta);
+        saveExpenseWorkspaceUiState({
+          ...localUi,
+          meta: hydratedMeta,
+        });
+        setWorkspaceMetaRevision((value) => value + 1);
+
+        // Idempotent recovery: push local-only paidAt to Supabase when server is missing it.
+        // Runs only for matching local_expense_id rows; never invents payments.
+        const actions = planLocalPaidReconciliation(sources, localUi.meta);
+        const pushes = actions.filter((action) => action.type === "push_local_paid_to_server");
+        if (pushes.length > 0) {
+          let recovered = 0;
+          for (const action of pushes) {
+            if (cancelled) break;
+            try {
+              await persistExpenseWorkspaceMetaByLocalId(
+                client,
+                user.id,
+                action.localExpenseId,
+                action.meta,
+                profile?.fullName.trim() || undefined,
+              );
+              recovered += 1;
+            } catch (error) {
+              if (process.env.NODE_ENV !== "production") {
+                console.warn("[expense-dashboard] paid meta recovery push failed", action.localExpenseId, error);
+              }
+            }
+          }
+          if (!cancelled && recovered > 0) {
+            const refreshed = await listPersistedPersonalExpenses(client, user.id);
+            if (cancelled) return;
+            const refreshedUi = loadExpenseWorkspaceUiState();
+            const merged = hydrateWorkspaceMetaFromTransactions(toPaymentMetaSources(refreshed), refreshedUi.meta);
+            saveExpenseWorkspaceUiState({ ...refreshedUi, meta: merged });
+            setWorkspaceMetaRevision((value) => value + 1);
+            toast.success(
+              recovered === 1
+                ? "Recovered 1 locally paid expense into Supabase."
+                : `Recovered ${recovered} locally paid expenses into Supabase.`,
+            );
+          }
+        }
+
         setCloudHydrated(true);
       } catch (error) {
         if (process.env.NODE_ENV !== "production") {
@@ -1032,7 +1090,7 @@ export function ExpenseDashboard({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, personalMode, user?.id]);
+  }, [hydrated, personalMode, user?.id, profile?.fullName]);
 
   useEffect(() => {
     if (!hydrated || personalMode || !user?.id || !isSupabaseConfigured()) return;
@@ -2109,84 +2167,177 @@ export function ExpenseDashboard({
     setWorkspaceMetaRevision((value) => value + 1);
   }, []);
 
-  const saveWorkspaceMeta = useCallback((expenseId: number, meta: ExpenseWorkspaceMeta) => {
-    const current = loadExpenseWorkspaceUiState();
-    saveExpenseWorkspaceUiState({
-      ...current,
-      meta: { ...current.meta, [expenseId]: { ...current.meta[expenseId], ...meta } },
-    });
-    bumpWorkspaceMetaRevision();
-  }, [bumpWorkspaceMetaRevision]);
+  const saveWorkspaceMeta = useCallback(
+    (expenseId: number, meta: ExpenseWorkspaceMeta) => {
+      const current = loadExpenseWorkspaceUiState();
+      const nextMeta: ExpenseWorkspaceMeta = { ...current.meta[expenseId], ...meta };
+      saveExpenseWorkspaceUiState({
+        ...current,
+        meta: { ...current.meta, [expenseId]: nextMeta },
+      });
+      bumpWorkspaceMetaRevision();
+
+      if (personalMode && user?.id && isSupabaseConfigured()) {
+        void persistExpenseWorkspaceMetaByLocalId(
+          getSupabaseBrowserClient(),
+          user.id,
+          expenseId,
+          nextMeta,
+          actorName || undefined,
+        ).catch((error) => {
+          if (process.env.NODE_ENV !== "production") {
+            console.warn("[expense-dashboard] workspace meta cloud sync failed", error);
+          }
+        });
+      }
+    },
+    [actorName, bumpWorkspaceMetaRevision, personalMode, user],
+  );
 
   const markExpensePaid = useCallback(async (expenseId: number, paidAt: string) => {
     const current = loadExpenseWorkspaceUiState();
     const existing = current.meta[expenseId] ?? {};
     const expense = expenses.find((e) => e.id === expenseId);
-    const nextMeta: ExpenseWorkspaceMeta = {
-      ...existing,
-      paidAt,
-      paymentHistory: [...(existing.paymentHistory ?? []), { date: paidAt, amount: expense?.amount ?? 0 }],
-    };
+    const nextMeta = buildMarkPaidMeta(existing, paidAt, expense?.amount ?? 0);
 
-    if (existing.scheduledReminderId || (existing.reminderEnabled && existing.reminderEmail)) {
-      const sync = await syncExpenseReminderToCloud({
-        expenseId,
-        title: expense?.title ?? "Expense",
-        amountNpr: expense?.amount ?? 0,
-        category: expense?.category ?? "Other",
-        dueDate: existing.dueDate ?? expense?.date ?? paidAt.slice(0, 10),
-        email: user?.email,
-        meta: nextMeta,
+    if (!personalMode) {
+      saveExpenseWorkspaceUiState({
+        ...current,
+        meta: { ...current.meta, [expenseId]: nextMeta },
       });
-      if (sync.ok && sync.action === "skipped") {
-        nextMeta.scheduledReminderId = undefined;
-      }
+      bumpWorkspaceMetaRevision();
+      toast.success("Expense marked as paid");
+      return;
     }
 
-    saveExpenseWorkspaceUiState({
-      ...current,
-      meta: {
-        ...current.meta,
-        [expenseId]: nextMeta,
-      },
-    });
-    bumpWorkspaceMetaRevision();
-    toast.success("Expense marked as paid");
-  }, [bumpWorkspaceMetaRevision, expenses, user?.email]);
+    if (!user?.id || !isSupabaseConfigured()) {
+      toast.error("Sign in with Supabase configured to persist payment status.");
+      throw new Error("Supabase is required to persist payment status.");
+    }
+
+    try {
+      if (existing.scheduledReminderId || (existing.reminderEnabled && existing.reminderEmail)) {
+        const sync = await syncExpenseReminderToCloud({
+          expenseId,
+          title: expense?.title ?? "Expense",
+          amountNpr: expense?.amount ?? 0,
+          category: expense?.category ?? "Other",
+          dueDate: existing.dueDate ?? expense?.date ?? paidAt.slice(0, 10),
+          email: user?.email,
+          meta: nextMeta,
+        });
+        if (sync.ok && sync.action === "skipped") {
+          nextMeta.scheduledReminderId = undefined;
+        }
+      }
+
+      const client = getSupabaseBrowserClient();
+      // Ensure the expense row exists, then merge payment meta into existing metadata (no clobber).
+      if (expense) {
+        const ensured = await upsertExpenseTransactionByLocalId(
+          client,
+          user.id,
+          {
+            localExpenseId: expense.id,
+            transactionType: "expense",
+            description: expense.title,
+            category: normalizeExpenseCategory(expense.category),
+            amount: expense.amount,
+            currency: expense.amountCurrency === "KRW" ? "KRW" : "NPR",
+            memberId: expense.payerId,
+            memberName: memberDisplayName(expense.payerId, profiles),
+            transactionDate: expense.date,
+            // Omit metadata here so updates do not wipe existing notes/source keys.
+          },
+          actorName || undefined,
+        );
+        if (!ensured) {
+          throw new Error("Could not ensure expense row in Supabase before saving payment status.");
+        }
+      }
+
+      await persistExpenseWorkspaceMetaByLocalId(
+        client,
+        user.id,
+        expenseId,
+        nextMeta,
+        actorName || undefined,
+      );
+
+      saveExpenseWorkspaceUiState({
+        ...current,
+        meta: {
+          ...current.meta,
+          [expenseId]: nextMeta,
+        },
+      });
+      bumpWorkspaceMetaRevision();
+      toast.success("Expense marked as paid");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not persist payment status.");
+      throw error;
+    }
+  }, [actorName, bumpWorkspaceMetaRevision, expenses, normalizeExpenseCategory, personalMode, profiles, user]);
 
   const unmarkExpensePaid = useCallback(async (expenseId: number) => {
     const current = loadExpenseWorkspaceUiState();
     const existing = current.meta[expenseId] ?? {};
     const expense = expenses.find((e) => e.id === expenseId);
-    const { paidAt: _paidAt, ...rest } = existing;
-    void _paidAt;
-    const nextMeta: ExpenseWorkspaceMeta = { ...rest };
+    const nextMeta = buildUnmarkPaidMeta(existing);
 
-    if (existing.scheduledReminderId || (existing.reminderEnabled && existing.reminderEmail)) {
-      const sync = await syncExpenseReminderToCloud({
-        expenseId,
-        title: expense?.title ?? "Expense",
-        amountNpr: expense?.amount ?? 0,
-        category: expense?.category ?? "Other",
-        dueDate: existing.dueDate ?? expense?.date ?? new Date().toISOString().slice(0, 10),
-        email: user?.email,
-        meta: nextMeta,
+    if (!personalMode) {
+      saveExpenseWorkspaceUiState({
+        ...current,
+        meta: { ...current.meta, [expenseId]: nextMeta },
       });
-      if (sync.ok && sync.reminderId) {
-        nextMeta.scheduledReminderId = sync.reminderId;
-      }
+      bumpWorkspaceMetaRevision();
+      toast.success("Payment status reverted to unpaid");
+      return;
     }
 
-    saveExpenseWorkspaceUiState({
-      ...current,
-      meta: {
-        ...current.meta,
-        [expenseId]: nextMeta,
-      },
-    });
-    bumpWorkspaceMetaRevision();
-    toast.success("Payment status reverted to unpaid");
-  }, [bumpWorkspaceMetaRevision, expenses, user?.email]);
+    if (!user?.id || !isSupabaseConfigured()) {
+      toast.error("Sign in with Supabase configured to persist payment status.");
+      throw new Error("Supabase is required to persist payment status.");
+    }
+
+    try {
+      if (existing.scheduledReminderId || (existing.reminderEnabled && existing.reminderEmail)) {
+        const sync = await syncExpenseReminderToCloud({
+          expenseId,
+          title: expense?.title ?? "Expense",
+          amountNpr: expense?.amount ?? 0,
+          category: expense?.category ?? "Other",
+          dueDate: existing.dueDate ?? expense?.date ?? new Date().toISOString().slice(0, 10),
+          email: user?.email,
+          meta: nextMeta,
+        });
+        if (sync.ok && sync.reminderId) {
+          nextMeta.scheduledReminderId = sync.reminderId;
+        }
+      }
+
+      await persistExpenseWorkspaceMetaByLocalId(
+        getSupabaseBrowserClient(),
+        user.id,
+        expenseId,
+        nextMeta,
+        actorName || undefined,
+      );
+
+      saveExpenseWorkspaceUiState({
+        ...current,
+        meta: {
+          ...current.meta,
+          [expenseId]: nextMeta,
+        },
+      });
+      bumpWorkspaceMetaRevision();
+      toast.success("Payment status reverted to unpaid");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not revert payment status.");
+      throw error;
+    }
+  }, [actorName, bumpWorkspaceMetaRevision, expenses, personalMode, user]);
 
   const duplicateExpense = useCallback((expense: Expense) => {
     const copy: Expense = {
@@ -2243,31 +2394,6 @@ export function ExpenseDashboard({
         notes: payload.notes || undefined,
         amountCurrency: "NPR",
       };
-      try {
-        await recordTransaction(
-          {
-            localExpenseId: nextExpense.id,
-            transactionType: "expense",
-            description: nextExpense.title,
-            category: normalizeExpenseCategory(nextExpense.category),
-            amount: nextExpense.amount,
-            currency: "NPR",
-            memberId: payerId,
-            memberName: memberDisplayName(payerId, profiles),
-            transactionDate: nextExpense.date,
-            metadata: {
-              monthKey: expenseMonthKey(nextExpense.date),
-              source: "workspace_add",
-              ...(payload.notes ? { notes: payload.notes } : {}),
-            },
-          },
-          { upsertLocalId: true },
-        );
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Could not save expense.");
-        throw error;
-      }
-      setExpenses((current) => [nextExpense, ...current]);
 
       const reminderTimezone =
         typeof Intl !== "undefined"
@@ -2299,6 +2425,35 @@ export function ExpenseDashboard({
             ]
           : [],
       };
+
+      try {
+        await recordTransaction(
+          {
+            localExpenseId: nextExpense.id,
+            transactionType: "expense",
+            description: nextExpense.title,
+            category: normalizeExpenseCategory(nextExpense.category),
+            amount: nextExpense.amount,
+            currency: "NPR",
+            memberId: payerId,
+            memberName: memberDisplayName(payerId, profiles),
+            transactionDate: nextExpense.date,
+            metadata: mergeWorkspaceMetaIntoMetadata(
+              {
+                monthKey: expenseMonthKey(nextExpense.date),
+                source: "workspace_add",
+                ...(payload.notes ? { notes: payload.notes } : {}),
+              },
+              baseMeta,
+            ),
+          },
+          { upsertLocalId: true },
+        );
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not save expense.");
+        throw error;
+      }
+      setExpenses((current) => [nextExpense, ...current]);
 
       let scheduledReminderId: string | undefined;
       if (payload.reminderEnabled && payload.reminderEmail) {
