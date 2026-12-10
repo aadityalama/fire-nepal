@@ -233,16 +233,16 @@ function MedicineOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Medicine</FamilyFieldLabel>
-          <FamilyInput light value={name} onChange={(e) => setName(e.target.value)} />
+          <FamilyFieldLabel light={light}>Medicine</FamilyFieldLabel>
+          <FamilyInput light={light} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Schedule / notes</FamilyFieldLabel>
-          <FamilyInput light value={schedule} onChange={(e) => setSchedule(e.target.value)} />
+          <FamilyFieldLabel light={light}>Schedule / notes</FamilyFieldLabel>
+          <FamilyInput light={light} value={schedule} onChange={(e) => setSchedule(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Child / scope</FamilyFieldLabel>
-          <FamilyInput light value={child} onChange={(e) => setChild(e.target.value)} list="child-names" />
+          <FamilyFieldLabel light={light}>Child / scope</FamilyFieldLabel>
+          <FamilyInput light={light} value={child} onChange={(e) => setChild(e.target.value)} list="child-names" />
           <datalist id="child-names">
             {childNames.map((n) => (
               <option key={n} value={n} />
@@ -282,16 +282,16 @@ function InsuranceOverlay({
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add insurance" : "Edit insurance"} light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Label</FamilyFieldLabel>
-          <FamilyInput light value={label} onChange={(e) => setLabel(e.target.value)} />
+          <FamilyFieldLabel light={light}>Label</FamilyFieldLabel>
+          <FamilyInput light={light} value={label} onChange={(e) => setLabel(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Renews</FamilyFieldLabel>
-          <FamilyInput light type="date" value={renews} onChange={(e) => setRenews(e.target.value)} />
+          <FamilyFieldLabel light={light}>Renews</FamilyFieldLabel>
+          <FamilyInput light={light} type="date" value={renews} onChange={(e) => setRenews(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Premium (NPR)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={premium} onChange={(e) => setPremium(e.target.value)} />
+          <FamilyFieldLabel light={light}>Premium (NPR)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={premium} onChange={(e) => setPremium(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -332,16 +332,16 @@ function VaccinationOverlay({
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add vaccination" : "Edit vaccination"} light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Vaccine / event</FamilyFieldLabel>
-          <FamilyInput light value={name} onChange={(e) => setName(e.target.value)} />
+          <FamilyFieldLabel light={light}>Vaccine / event</FamilyFieldLabel>
+          <FamilyInput light={light} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
-          <FamilyInput light value={child} onChange={(e) => setChild(e.target.value)} />
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
+          <FamilyInput light={light} value={child} onChange={(e) => setChild(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Status</FamilyFieldLabel>
-          <FamilyInput light value={status} onChange={(e) => setStatus(e.target.value)} />
+          <FamilyFieldLabel light={light}>Status</FamilyFieldLabel>
+          <FamilyInput light={light} value={status} onChange={(e) => setStatus(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -374,16 +374,16 @@ function EmergencyOverlay({
     <FamilyOverlay open onClose={onClose} title="Emergency medical info" light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Blood types</FamilyFieldLabel>
-          <FamilyInput light value={blood} onChange={(e) => setBlood(e.target.value)} />
+          <FamilyFieldLabel light={light}>Blood types</FamilyFieldLabel>
+          <FamilyInput light={light} value={blood} onChange={(e) => setBlood(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Allergies</FamilyFieldLabel>
-          <FamilyTextarea light value={allergies} onChange={(e) => setAllergies(e.target.value)} />
+          <FamilyFieldLabel light={light}>Allergies</FamilyFieldLabel>
+          <FamilyTextarea light={light} value={allergies} onChange={(e) => setAllergies(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Insurer / card line</FamilyFieldLabel>
-          <FamilyTextarea light value={card} onChange={(e) => setCard(e.target.value)} />
+          <FamilyFieldLabel light={light}>Insurer / card line</FamilyFieldLabel>
+          <FamilyTextarea light={light} value={card} onChange={(e) => setCard(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">

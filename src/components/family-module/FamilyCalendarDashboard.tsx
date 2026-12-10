@@ -167,16 +167,16 @@ function CalendarEventOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Title</FamilyFieldLabel>
-          <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
+          <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+          <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Date</FamilyFieldLabel>
-          <FamilyInput light type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <FamilyFieldLabel light={light}>Date</FamilyFieldLabel>
+          <FamilyInput light={light} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Category</FamilyFieldLabel>
-          <FamilySelect light value={type} onChange={(e) => setType(e.target.value as CalendarEventType)}>
+          <FamilyFieldLabel light={light}>Category</FamilyFieldLabel>
+          <FamilySelect light={light} value={type} onChange={(e) => setType(e.target.value as CalendarEventType)}>
             {(Object.keys(TYPE_META) as CalendarEventType[]).map((k) => (
               <option key={k} value={k}>
                 {TYPE_META[k].label}
