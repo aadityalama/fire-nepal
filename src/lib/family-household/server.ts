@@ -28,6 +28,7 @@ import {
   type ShareableReminderRow,
 } from "@/lib/family-household/yellow-window";
 import { throwFamilyHouseholdDbError } from "@/lib/family-household/db-errors";
+import { sanitizeAvatarForClientMirror } from "@/lib/profile-avatar";
 import type { Database } from "@/types/supabase-database";
 
 export {
@@ -203,6 +204,79 @@ export async function listMembers(sb: Sb, householdId: string): Promise<FamilyHo
     .order("joined_at", { ascending: true });
   if (error) throwFamilyHouseholdDbError(error.message);
   return (data ?? []).map((r) => mapMember(r as never));
+}
+
+/**
+ * Attach display name / avatar / email for household members only.
+ * Uses service role against `user_profiles` + Auth Admin for the member user IDs —
+ * never invents names and never queries unrelated users.
+ */
+export async function enrichHouseholdMembers(
+  members: FamilyHouseholdMember[],
+): Promise<FamilyHouseholdMember[]> {
+  if (!members.length) return members;
+  const admin = createSupabaseServiceRoleClient();
+  if (!admin) return members;
+
+  const ids = [...new Set(members.map((m) => m.userId))];
+  const profileById = new Map<string, { full_name: string | null; avatar_url: string | null }>();
+
+  const { data: profiles } = await admin
+    .from("user_profiles")
+    .select("id, full_name, avatar_url")
+    .in("id", ids);
+  for (const row of profiles ?? []) {
+    const id = String((row as { id: string }).id);
+    profileById.set(id, {
+      full_name: typeof (row as { full_name?: string | null }).full_name === "string"
+        ? (row as { full_name: string }).full_name
+        : null,
+      avatar_url: typeof (row as { avatar_url?: string | null }).avatar_url === "string"
+        ? (row as { avatar_url: string }).avatar_url
+        : null,
+    });
+  }
+
+  const enriched = await Promise.all(
+    members.map(async (m) => {
+      const profile = profileById.get(m.userId);
+      let displayName = profile?.full_name?.trim() || null;
+      let avatarUrl = sanitizeAvatarForClientMirror(profile?.avatar_url ?? null);
+      let email = m.email?.trim().toLowerCase() || null;
+
+      if (!displayName || !email || !avatarUrl) {
+        try {
+          const { data } = await admin.auth.admin.getUserById(m.userId);
+          const u = data.user;
+          if (u) {
+            if (!email) email = (u.email ?? "").trim().toLowerCase() || null;
+            if (!displayName) {
+              const meta = u.user_metadata as Record<string, unknown> | undefined;
+              const fromMeta =
+                (typeof meta?.full_name === "string" && meta.full_name.trim()) ||
+                (typeof meta?.name === "string" && meta.name.trim()) ||
+                "";
+              displayName = fromMeta || null;
+            }
+            if (!avatarUrl) {
+              const meta = u.user_metadata as Record<string, unknown> | undefined;
+              const metaAvatar =
+                (typeof meta?.avatar_url === "string" && meta.avatar_url) ||
+                (typeof meta?.picture === "string" && meta.picture) ||
+                null;
+              avatarUrl = sanitizeAvatarForClientMirror(metaAvatar);
+            }
+          }
+        } catch {
+          /* leave fields null — UI falls back to initials / generic label */
+        }
+      }
+
+      return { ...m, displayName, email, avatarUrl };
+    }),
+  );
+
+  return enriched;
 }
 
 export async function createInvitation(
