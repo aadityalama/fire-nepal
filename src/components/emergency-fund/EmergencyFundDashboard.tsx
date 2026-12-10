@@ -979,7 +979,7 @@ export function EmergencyFundDashboard() {
                   <p className="text-[11px] font-black uppercase tracking-[0.2em] text-emerald-100/65">
                     {copy.target}
                   </p>
-                  <p className="mt-2 break-words text-4xl font-black tracking-[-0.06em] text-white sm:text-5xl lg:text-6xl">
+                  <p className="mt-2 break-words text-4xl font-black tabular-nums tracking-[-0.06em] text-white sm:text-5xl lg:whitespace-nowrap lg:break-normal lg:text-[clamp(2.25rem,3.4vw,3.75rem)]">
                     {formatEmergencyNprPrecise(core.emergencyFundTargetNpr)}
                   </p>
                   <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/10 px-3 py-1.5 text-xs font-black uppercase tracking-wide text-lime-100">
@@ -1021,14 +1021,9 @@ export function EmergencyFundDashboard() {
                 className={`relative hidden overflow-hidden rounded-[1.85rem] border p-5 lg:block ${card}`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
-                      {copy.currentReserve}
-                    </p>
-                    <p className="mt-3 break-words text-3xl font-black tracking-[-0.05em] xl:text-4xl">
-                      {formatEmergencyNpr(core.currentEmergencyReserveNpr)}
-                    </p>
-                  </div>
+                  <p className={`min-w-0 text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
+                    {copy.currentReserve}
+                  </p>
                   <span
                     className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
                       light
@@ -1039,6 +1034,9 @@ export function EmergencyFundDashboard() {
                     <PiggyBank size={22} />
                   </span>
                 </div>
+                <p className="mt-3 whitespace-nowrap text-[clamp(1.2rem,1.55vw,1.85rem)] font-black tabular-nums tracking-[-0.05em] xl:text-[clamp(1.35rem,1.45vw,2.1rem)]">
+                  {formatEmergencyNpr(core.currentEmergencyReserveNpr)}
+                </p>
               </motion.section>
 
               <motion.section
@@ -1048,20 +1046,9 @@ export function EmergencyFundDashboard() {
                 className={`relative hidden overflow-hidden rounded-[1.85rem] border p-5 lg:block ${card}`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
-                      {core.excessReserveNpr > 0 ? copy.excessReserve : copy.remainingShortfall}
-                    </p>
-                    <p className="mt-3 break-words text-3xl font-black tracking-[-0.05em] text-inherit xl:text-4xl">
-                      <span className={light ? "" : "text-lime-100"}>
-                        {formatEmergencyNpr(
-                          core.excessReserveNpr > 0
-                            ? core.excessReserveNpr
-                            : core.remainingShortfallNpr,
-                        )}
-                      </span>
-                    </p>
-                  </div>
+                  <p className={`min-w-0 text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
+                    {core.excessReserveNpr > 0 ? copy.excessReserve : copy.remainingShortfall}
+                  </p>
                   <span
                     className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
                       light
@@ -1072,6 +1059,17 @@ export function EmergencyFundDashboard() {
                     <Target size={22} />
                   </span>
                 </div>
+                <p
+                  className={`mt-3 whitespace-nowrap text-[clamp(1.2rem,1.55vw,1.85rem)] font-black tabular-nums tracking-[-0.05em] xl:text-[clamp(1.35rem,1.45vw,2.1rem)] ${
+                    light ? "" : "text-lime-100"
+                  }`}
+                >
+                  {formatEmergencyNpr(
+                    core.excessReserveNpr > 0
+                      ? core.excessReserveNpr
+                      : core.remainingShortfallNpr,
+                  )}
+                </p>
               </motion.section>
 
               <motion.section
@@ -1080,15 +1078,17 @@ export function EmergencyFundDashboard() {
                 transition={{ delay: reduceMotion ? 0 : 0.05 }}
                 className={`relative overflow-hidden rounded-[1.85rem] border p-5 ${card}`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+                <div className="flex items-start justify-between gap-3 lg:block">
+                  <div className="min-w-0 flex-1 lg:pr-14">
                     <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
                       {copy.safetyRunway}
                     </p>
-                    <p className="mt-3 break-words text-4xl font-black tracking-[-0.05em] sm:text-5xl lg:text-4xl xl:text-5xl">
-                      {core.approximateProtectionDays ?? "—"}
+                    <p className="mt-3 inline-flex flex-wrap items-baseline gap-x-2.5 gap-y-1 text-4xl font-black tracking-[-0.05em] sm:text-5xl lg:flex-nowrap lg:whitespace-nowrap lg:text-[clamp(1.75rem,2.1vw,2.75rem)]">
+                      <span className="tabular-nums">
+                        {core.approximateProtectionDays ?? "—"}
+                      </span>
                       {core.approximateProtectionDays != null ? (
-                        <span className="ml-1 text-lg font-black opacity-55 sm:text-xl lg:text-base xl:text-xl">
+                        <span className="text-lg font-black opacity-55 sm:text-xl lg:text-[clamp(0.85rem,1vw,1.15rem)]">
                           {copy.approxDays}
                         </span>
                       ) : null}
@@ -1100,7 +1100,7 @@ export function EmergencyFundDashboard() {
                     </p>
                   </div>
                   <span
-                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
+                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl lg:absolute lg:right-5 lg:top-5 ${
                       light
                         ? "bg-emerald-100 text-emerald-700"
                         : "bg-gradient-to-br from-emerald-300/25 to-lime-300/15 text-lime-200"
@@ -1117,12 +1117,12 @@ export function EmergencyFundDashboard() {
                 transition={{ delay: reduceMotion ? 0 : 0.1 }}
                 className={`relative overflow-hidden rounded-[1.85rem] border p-5 ${card}`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+                <div className="flex items-start justify-between gap-3 lg:block">
+                  <div className="min-w-0 flex-1 lg:pr-14">
                     <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
                       {copy.monthlyBasis}
                     </p>
-                    <p className="mt-3 break-words text-3xl font-black tracking-[-0.05em] sm:text-4xl lg:text-3xl xl:text-4xl">
+                    <p className="mt-3 break-words text-3xl font-black tabular-nums tracking-[-0.05em] sm:text-4xl lg:whitespace-nowrap lg:break-normal lg:text-[clamp(1.2rem,1.55vw,1.85rem)] xl:text-[clamp(1.35rem,1.45vw,2.1rem)]">
                       {formatEmergencyNprPrecise(core.monthlyProtectionBasisNpr)}
                     </p>
                     <p
@@ -1143,7 +1143,7 @@ export function EmergencyFundDashboard() {
                     </p>
                   </div>
                   <span
-                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
+                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl lg:absolute lg:right-5 lg:top-5 ${
                       light
                         ? "bg-emerald-100 text-emerald-700"
                         : "bg-gradient-to-br from-emerald-300/25 to-lime-300/15 text-lime-200"
