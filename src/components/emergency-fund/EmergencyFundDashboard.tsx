@@ -806,13 +806,15 @@ export function EmergencyFundDashboard() {
 
   if (!hydrated) {
     return (
-      <main className="min-h-screen bg-[#020b08] px-4 pb-24 pt-6 text-white">
-        <div className="mx-auto max-w-xl animate-pulse space-y-4 lg:max-w-4xl">
+      <main className="min-h-screen bg-[#020b08] px-4 pb-24 pt-6 text-white sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-xl animate-pulse space-y-4 lg:max-w-6xl">
           <div className="h-11 w-44 rounded-full bg-white/10" />
           <div className="h-72 rounded-[2rem] bg-white/10" />
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div className="h-36 rounded-[1.75rem] bg-white/10" />
             <div className="h-36 rounded-[1.75rem] bg-white/10" />
+            <div className="hidden h-36 rounded-[1.75rem] bg-white/10 lg:block" />
+            <div className="hidden h-36 rounded-[1.75rem] bg-white/10 lg:block" />
           </div>
           <div className="h-28 rounded-[1.75rem] bg-white/10" />
         </div>
@@ -830,7 +832,9 @@ export function EmergencyFundDashboard() {
   const softMuted = light ? "text-emerald-700/55" : "text-emerald-100/45";
 
   return (
-    <main className={`min-h-screen overflow-x-hidden px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 ${shell}`}>
+    <main
+      className={`min-h-screen max-w-[100vw] overflow-x-clip px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 lg:px-8 ${shell}`}
+    >
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden>
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.16),_transparent_55%)]" />
         <div className="absolute -left-24 top-8 h-80 w-80 rounded-full bg-emerald-500/20 blur-3xl" />
@@ -838,7 +842,7 @@ export function EmergencyFundDashboard() {
         <div className="absolute bottom-0 left-1/3 h-64 w-64 rounded-full bg-teal-500/10 blur-3xl" />
       </div>
 
-      <div className="relative mx-auto flex w-full max-w-xl flex-col gap-4 lg:max-w-4xl lg:gap-5">
+      <div className="relative mx-auto flex w-full max-w-xl flex-col gap-4 lg:max-w-6xl lg:gap-5">
         <BackToReturnChecklistBannerSlot light={light} className="mb-1" />
 
         {/* A — Header */}
@@ -953,27 +957,29 @@ export function EmergencyFundDashboard() {
               initial={reduceMotion ? false : { opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-              className="relative overflow-hidden rounded-[2rem] border border-emerald-300/25 bg-gradient-to-br from-[#0a3d2e] via-[#06291f] to-[#020b08] p-5 text-white shadow-[0_40px_100px_-48px_rgba(16,185,129,0.55)] sm:p-7"
+              className="relative overflow-hidden rounded-[2rem] border border-emerald-300/25 bg-gradient-to-br from-[#0a3d2e] via-[#06291f] to-[#020b08] p-5 text-white shadow-[0_40px_100px_-48px_rgba(16,185,129,0.55)] sm:p-7 lg:p-8"
             >
               <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-lime-300/15 blur-3xl" />
               <div className="pointer-events-none absolute -bottom-20 -left-10 h-48 w-48 rounded-full bg-emerald-400/20 blur-3xl" />
 
-              <div className="relative flex flex-col items-center gap-6 sm:flex-row sm:items-center sm:gap-8">
-                <ProgressRing
-                  progress={core.visualFundingProgressPct ?? 0}
-                  label={
-                    core.fundingProgressPct == null
-                      ? "—"
-                      : `${core.fundingProgressPct.toFixed(1)}%`
-                  }
-                  size={176}
-                  stroke={14}
-                />
+              <div className="relative flex flex-col items-center gap-6 sm:flex-row sm:items-center sm:gap-8 lg:justify-start lg:gap-12">
+                <div className="origin-center lg:scale-[1.08]">
+                  <ProgressRing
+                    progress={core.visualFundingProgressPct ?? 0}
+                    label={
+                      core.fundingProgressPct == null
+                        ? "—"
+                        : `${core.fundingProgressPct.toFixed(1)}%`
+                    }
+                    size={176}
+                    stroke={14}
+                  />
+                </div>
                 <div className="min-w-0 flex-1 text-center sm:text-left">
                   <p className="text-[11px] font-black uppercase tracking-[0.2em] text-emerald-100/65">
                     {copy.target}
                   </p>
-                  <p className="mt-2 break-words text-4xl font-black tracking-[-0.06em] text-white sm:text-5xl">
+                  <p className="mt-2 break-words text-4xl font-black tabular-nums tracking-[-0.06em] text-white sm:text-5xl lg:whitespace-nowrap lg:break-normal lg:text-[clamp(2.25rem,3.4vw,3.75rem)]">
                     {formatEmergencyNprPrecise(core.emergencyFundTargetNpr)}
                   </p>
                   <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/10 px-3 py-1.5 text-xs font-black uppercase tracking-wide text-lime-100">
@@ -983,7 +989,8 @@ export function EmergencyFundDashboard() {
                 </div>
               </div>
 
-              <div className="relative mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* Mobile / tablet: keep approved hero metric cards inside the hero */}
+              <div className="relative mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:hidden">
                 <div className="rounded-2xl border border-white/12 bg-white/[0.08] p-4 backdrop-blur-md">
                   <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-100/60">
                     {copy.currentReserve}
@@ -1005,23 +1012,85 @@ export function EmergencyFundDashboard() {
               </div>
             </motion.section>
 
-            {/* B2 — Safety metrics */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
+            {/* B2 — Safety metrics (2-col below lg; 4-col desktop) */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
+              <motion.section
+                initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: reduceMotion ? 0 : 0.02 }}
+                className={`relative hidden overflow-hidden rounded-[1.85rem] border p-5 lg:block ${card}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <p className={`min-w-0 text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
+                    {copy.currentReserve}
+                  </p>
+                  <span
+                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
+                      light
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-gradient-to-br from-emerald-300/25 to-lime-300/15 text-lime-200"
+                    }`}
+                  >
+                    <PiggyBank size={22} />
+                  </span>
+                </div>
+                <p className="mt-3 whitespace-nowrap text-[clamp(1.2rem,1.55vw,1.85rem)] font-black tabular-nums tracking-[-0.05em] xl:text-[clamp(1.35rem,1.45vw,2.1rem)]">
+                  {formatEmergencyNpr(core.currentEmergencyReserveNpr)}
+                </p>
+              </motion.section>
+
+              <motion.section
+                initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: reduceMotion ? 0 : 0.04 }}
+                className={`relative hidden overflow-hidden rounded-[1.85rem] border p-5 lg:block ${card}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <p className={`min-w-0 text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
+                    {core.excessReserveNpr > 0 ? copy.excessReserve : copy.remainingShortfall}
+                  </p>
+                  <span
+                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
+                      light
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-gradient-to-br from-emerald-300/25 to-lime-300/15 text-lime-200"
+                    }`}
+                  >
+                    <Target size={22} />
+                  </span>
+                </div>
+                <p
+                  className={`mt-3 whitespace-nowrap text-[clamp(1.2rem,1.55vw,1.85rem)] font-black tabular-nums tracking-[-0.05em] xl:text-[clamp(1.35rem,1.45vw,2.1rem)] ${
+                    light ? "" : "text-lime-100"
+                  }`}
+                >
+                  {formatEmergencyNpr(
+                    core.excessReserveNpr > 0
+                      ? core.excessReserveNpr
+                      : core.remainingShortfallNpr,
+                  )}
+                </p>
+              </motion.section>
+
               <motion.section
                 initial={reduceMotion ? false : { opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: reduceMotion ? 0 : 0.05 }}
                 className={`relative overflow-hidden rounded-[1.85rem] border p-5 ${card}`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+                <div className="flex items-start justify-between gap-3 lg:block">
+                  <div className="min-w-0 flex-1 lg:pr-14">
                     <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
                       {copy.safetyRunway}
                     </p>
-                    <p className="mt-3 break-words text-4xl font-black tracking-[-0.05em] sm:text-5xl">
-                      {core.approximateProtectionDays ?? "—"}
+                    <p className="mt-3 inline-flex flex-wrap items-baseline gap-x-2.5 gap-y-1 text-4xl font-black tracking-[-0.05em] sm:text-5xl lg:flex-nowrap lg:whitespace-nowrap lg:text-[clamp(1.75rem,2.1vw,2.75rem)]">
+                      <span className="tabular-nums">
+                        {core.approximateProtectionDays ?? "—"}
+                      </span>
                       {core.approximateProtectionDays != null ? (
-                        <span className="ml-1 text-lg font-black opacity-55 sm:text-xl">{copy.approxDays}</span>
+                        <span className="text-lg font-black opacity-55 sm:text-xl lg:text-[clamp(0.85rem,1vw,1.15rem)]">
+                          {copy.approxDays}
+                        </span>
                       ) : null}
                     </p>
                     <p className={`mt-2 text-sm font-bold sm:text-base ${muted}`}>
@@ -1031,7 +1100,7 @@ export function EmergencyFundDashboard() {
                     </p>
                   </div>
                   <span
-                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
+                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl lg:absolute lg:right-5 lg:top-5 ${
                       light
                         ? "bg-emerald-100 text-emerald-700"
                         : "bg-gradient-to-br from-emerald-300/25 to-lime-300/15 text-lime-200"
@@ -1048,12 +1117,12 @@ export function EmergencyFundDashboard() {
                 transition={{ delay: reduceMotion ? 0 : 0.1 }}
                 className={`relative overflow-hidden rounded-[1.85rem] border p-5 ${card}`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+                <div className="flex items-start justify-between gap-3 lg:block">
+                  <div className="min-w-0 flex-1 lg:pr-14">
                     <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
                       {copy.monthlyBasis}
                     </p>
-                    <p className="mt-3 break-words text-3xl font-black tracking-[-0.05em] sm:text-4xl">
+                    <p className="mt-3 break-words text-3xl font-black tabular-nums tracking-[-0.05em] sm:text-4xl lg:whitespace-nowrap lg:break-normal lg:text-[clamp(1.2rem,1.55vw,1.85rem)] xl:text-[clamp(1.35rem,1.45vw,2.1rem)]">
                       {formatEmergencyNprPrecise(core.monthlyProtectionBasisNpr)}
                     </p>
                     <p
@@ -1074,7 +1143,7 @@ export function EmergencyFundDashboard() {
                     </p>
                   </div>
                   <span
-                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${
+                    className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl lg:absolute lg:right-5 lg:top-5 ${
                       light
                         ? "bg-emerald-100 text-emerald-700"
                         : "bg-gradient-to-br from-emerald-300/25 to-lime-300/15 text-lime-200"
@@ -1087,11 +1156,11 @@ export function EmergencyFundDashboard() {
             </div>
 
             {/* C — Protection mode */}
-            <section className={`rounded-[1.85rem] border p-4 sm:p-5 ${card}`}>
+            <section className={`w-full rounded-[1.85rem] border p-4 sm:p-5 lg:p-6 ${card}`}>
               <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
                 Protection mode
               </p>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:gap-4">
                 {(
                   [
                     {
@@ -1201,11 +1270,11 @@ export function EmergencyFundDashboard() {
             </section>
 
             {/* D — Protection period */}
-            <section className={`rounded-[1.85rem] border p-4 sm:p-5 ${card}`}>
+            <section className={`w-full rounded-[1.85rem] border p-4 sm:p-5 lg:p-6 ${card}`}>
               <p className={`text-[11px] font-black uppercase tracking-[0.16em] ${softMuted}`}>
                 {copy.protectionPeriod}
               </p>
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5 lg:gap-3">
                 {PROTECTION_PERIOD_OPTIONS.map((opt) => {
                   const active =
                     !settings.useCustomProtectionMonths && settings.protectionMonths === opt.months;
