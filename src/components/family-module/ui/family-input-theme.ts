@@ -1,48 +1,61 @@
 /**
- * Family OS shared input / overlay theme tokens.
+ * Family OS shared input theme.
+ * Dark Mode visual reference: Budget Planner → Add Budget → Budget Name
+ * (`app/budget/page.tsx`):
+ *   rounded-2xl border border-white/10 bg-black/20 px-4 text-base font-bold
+ *   text-white outline-none placeholder:text-emerald-100/28 focus:border-emerald-300/45
  * Scope: Family module only (`.family-module-root`).
  */
 export const FAMILY_INPUT_THEME = {
   dark: {
-    background: "#102C24",
+    /** Matches `bg-black/20` */
+    background: "rgba(0, 0, 0, 0.2)",
+    /** Opaque stand-in for autofill (black/20 over Family OS dark panels) */
+    backgroundSolid: "#0c1814",
     text: "#FFFFFF",
-    placeholder: "#8FAFA3",
-    border: "#365C4D",
-    focusBorder: "#B9EF82",
-    label: "#A2C6B8",
+    /** Matches `placeholder:text-emerald-100/28` */
+    placeholder: "rgba(209, 250, 229, 0.28)",
+    /** Matches `border-white/10` */
+    border: "rgba(255, 255, 255, 0.1)",
+    /** Matches `focus:border-emerald-300/45` — subtle, no lime ring */
+    focusBorder: "rgba(110, 231, 183, 0.45)",
+    /** Matches Budget Name section label `text-emerald-100/50` */
+    label: "rgba(209, 250, 229, 0.5)",
     caret: "#FFFFFF",
     modalBackground: "#071D17",
-    optionBackground: "#071D17",
-    focusRing: "rgba(185, 239, 130, 0.28)",
+    optionBackground: "#04140f",
     validation: "#FCA5A5",
   },
   light: {
     background: "#FFFFFF",
+    backgroundSolid: "#FFFFFF",
     text: "#0F172A",
     placeholder: "#94A3B8",
-    border: "rgba(16, 185, 129, 0.35)",
-    focusBorder: "#059669",
+    border: "rgba(16, 185, 129, 0.28)",
+    focusBorder: "rgba(52, 211, 153, 0.55)",
     label: "#475569",
     caret: "#0F172A",
     modalBackground: "#FFFFFF",
     optionBackground: "#FFFFFF",
-    focusRing: "rgba(16, 185, 129, 0.22)",
     validation: "#DC2626",
   },
 } as const;
 
-/** Tailwind class strings for Family OS form controls. */
+/**
+ * Tailwind classes aligned to Budget Name input (dark) / readable light fields.
+ * No focus ring — Budget Name uses border-only focus.
+ */
 export function familyControlClass(light: boolean, extra = ""): string {
   const base =
-    "family-os-control w-full rounded-xl border px-3 py-2.5 text-sm font-semibold outline-none transition focus:ring-2 disabled:cursor-not-allowed disabled:opacity-60";
+    "family-os-control w-full min-h-[54px] rounded-2xl border px-4 text-base font-bold outline-none transition disabled:cursor-not-allowed disabled:opacity-60";
   const tone = light
-    ? "border-emerald-200/80 bg-white text-slate-900 caret-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-emerald-500/25"
-    : "border-[#365C4D] bg-[#102C24] text-white caret-white placeholder:text-[#8FAFA3] focus:border-[#B9EF82] focus:ring-[#B9EF82]/30";
+    ? "border-emerald-200/80 bg-white text-slate-900 caret-slate-900 placeholder:text-slate-400 focus:border-emerald-400/70"
+    : "border-white/10 bg-black/20 text-white caret-white placeholder:text-emerald-100/28 focus:border-emerald-300/45";
   return `${base} ${tone}${extra ? ` ${extra}` : ""}`;
 }
 
 export function familyLabelClass(light: boolean): string {
-  return light ? "text-slate-600" : "text-[#A2C6B8]";
+  return light ? "text-slate-600" : "text-emerald-100/50";
 }
 
 export function familyModalPanelClass(light: boolean): string {
@@ -53,8 +66,8 @@ export function familyModalPanelClass(light: boolean): string {
 
 export function familyFileControlClass(light: boolean): string {
   return light
-    ? "family-os-control family-os-file block w-full rounded-xl border border-emerald-200/80 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/25 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-emerald-900"
-    : "family-os-control family-os-file block w-full rounded-xl border border-[#365C4D] bg-[#102C24] px-3 py-2.5 text-sm font-semibold text-white outline-none transition focus:border-[#B9EF82] focus:ring-2 focus:ring-[#B9EF82]/30 file:mr-3 file:rounded-lg file:border-0 file:bg-[#365C4D] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white";
+    ? "family-os-control family-os-file block w-full min-h-[54px] rounded-2xl border border-emerald-200/80 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 outline-none transition focus:border-emerald-400/70 file:mr-3 file:rounded-xl file:border-0 file:bg-emerald-50 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-emerald-900"
+    : "family-os-control family-os-file block w-full min-h-[54px] rounded-2xl border border-white/10 bg-black/20 px-4 py-2.5 text-sm font-bold text-white outline-none transition focus:border-emerald-300/45 file:mr-3 file:rounded-xl file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-emerald-50";
 }
 
 export function familyValidationClass(light: boolean): string {

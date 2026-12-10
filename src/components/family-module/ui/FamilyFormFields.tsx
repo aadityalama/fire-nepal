@@ -10,7 +10,7 @@ import {
 
 export function FamilyFieldLabel({ light, children }: { light: boolean; children: ReactNode }) {
   return (
-    <label className={`mb-1 block text-[11px] font-black uppercase tracking-wide ${familyLabelClass(light)}`}>
+    <label className={`mb-1 block text-[11px] font-black uppercase tracking-[0.16em] ${familyLabelClass(light)}`}>
       {children}
     </label>
   );
@@ -34,7 +34,10 @@ export function FamilyTextarea({
   ...rest
 }: TextareaHTMLAttributes<HTMLTextAreaElement> & { light: boolean }) {
   return (
-    <textarea className={`min-h-[100px] resize-y ${familyControlClass(light, className)}`} {...rest} />
+    <textarea
+      className={`min-h-[100px] resize-y py-3 leading-relaxed ${familyControlClass(light, className)}`}
+      {...rest}
+    />
   );
 }
 
