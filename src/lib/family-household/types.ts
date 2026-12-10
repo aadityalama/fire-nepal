@@ -33,6 +33,8 @@ export type FamilyHouseholdMember = {
   removedAt: string | null;
   email?: string | null;
   displayName?: string | null;
+  /** HTTPS profile photo when available; never invent placeholders. */
+  avatarUrl?: string | null;
 };
 
 export type FamilyHouseholdInvitation = {
