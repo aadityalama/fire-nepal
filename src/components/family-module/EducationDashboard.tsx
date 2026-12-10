@@ -185,20 +185,20 @@ function TuitionOverlay({
     <FamilyOverlay open onClose={onClose} title="Update tuition" light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Term label</FamilyFieldLabel>
-          <FamilyInput light value={term} onChange={(e) => setTerm(e.target.value)} />
+          <FamilyFieldLabel light={light}>Term label</FamilyFieldLabel>
+          <FamilyInput light={light} value={term} onChange={(e) => setTerm(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Paid (NPR)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={paid} onChange={(e) => setPaid(e.target.value)} />
+          <FamilyFieldLabel light={light}>Paid (NPR)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={paid} onChange={(e) => setPaid(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Total term (NPR)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={total} onChange={(e) => setTotal(e.target.value)} />
+          <FamilyFieldLabel light={light}>Total term (NPR)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={total} onChange={(e) => setTotal(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Next installment (YYYY-MM-DD)</FamilyFieldLabel>
-          <FamilyInput light type="date" value={next} onChange={(e) => setNext(e.target.value)} />
+          <FamilyFieldLabel light={light}>Next installment (YYYY-MM-DD)</FamilyFieldLabel>
+          <FamilyInput light={light} type="date" value={next} onChange={(e) => setNext(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -245,16 +245,16 @@ function GpaOverlay({
     <FamilyOverlay open onClose={onClose} title="Edit GPA" light={light}>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
-          <FamilyFieldLabel light>Current</FamilyFieldLabel>
-          <FamilyInput light inputMode="decimal" value={current} onChange={(e) => setCurrent(e.target.value)} />
+          <FamilyFieldLabel light={light}>Current</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="decimal" value={current} onChange={(e) => setCurrent(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Target</FamilyFieldLabel>
-          <FamilyInput light inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} />
+          <FamilyFieldLabel light={light}>Target</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} />
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Term label</FamilyFieldLabel>
-          <FamilyInput light value={term} onChange={(e) => setTerm(e.target.value)} />
+          <FamilyFieldLabel light={light}>Term label</FamilyFieldLabel>
+          <FamilyInput light={light} value={term} onChange={(e) => setTerm(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -301,20 +301,20 @@ function FundOverlay({
     <FamilyOverlay open onClose={onClose} title="Education fund" light={light} wide>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
-          <FamilyFieldLabel light>Monthly SIP (NPR)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={sip} onChange={(e) => setSip(e.target.value)} />
+          <FamilyFieldLabel light={light}>Monthly SIP (NPR)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={sip} onChange={(e) => setSip(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Years to university</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={years} onChange={(e) => setYears(e.target.value)} />
+          <FamilyFieldLabel light={light}>Years to university</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={years} onChange={(e) => setYears(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Projected corpus</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={proj} onChange={(e) => setProj(e.target.value)} />
+          <FamilyFieldLabel light={light}>Projected corpus</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={proj} onChange={(e) => setProj(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Gap (NPR)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={gap} onChange={(e) => setGap(e.target.value)} />
+          <FamilyFieldLabel light={light}>Gap (NPR)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={gap} onChange={(e) => setGap(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -383,12 +383,12 @@ function SubjectOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
-          <FamilyInput light value={subject} onChange={(e) => setSubject(e.target.value)} />
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
+          <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Performance %</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={pct} onChange={(e) => setPct(e.target.value)} />
+          <FamilyFieldLabel light={light}>Performance %</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={pct} onChange={(e) => setPct(e.target.value)} />
         </div>
       </div>
     </FamilyOverlay>

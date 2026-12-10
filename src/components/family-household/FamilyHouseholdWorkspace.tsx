@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { BellRing, Loader2, MoreVertical, Pencil, Trash2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { EliteUpgradeModal } from "@/components/family-household/EliteUpgradeModal";
+import { FamilyInput, FamilySelect } from "@/components/family-module/ui/FamilyFormFields";
 import { useFireMembership } from "@/contexts/FireMembershipContext";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 import { useProductAuth } from "@/contexts/ProductAuthContext";
@@ -458,13 +459,12 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
             No household yet. Create one to invite family and notify shared reminders.
           </p>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <input
+            <FamilyInput
+              light={light}
               value={createName}
               onChange={(e) => setCreateName(e.target.value)}
               placeholder="Household name"
-              className={`min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold touch-manipulation sm:min-h-[44px] ${
-                light ? "border-emerald-200 bg-white" : "border-white/10 bg-black/30 text-white"
-              }`}
+              className="min-h-[48px] flex-1 touch-manipulation sm:min-h-[44px]"
             />
             <button
               type="button"
@@ -481,20 +481,23 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
         <div className="mt-4 grid gap-4">
           {households.length > 1 ? (
             <label className="grid gap-1">
-              <span className="text-[11px] font-black uppercase tracking-wide text-slate-500">Active household</span>
-              <select
+              <span
+                className={`text-[11px] font-black uppercase tracking-wide ${light ? "text-slate-500" : "text-[#A2C6B8]"}`}
+              >
+                Active household
+              </span>
+              <FamilySelect
+                light={light}
                 value={activeId ?? ""}
                 onChange={(e) => setActiveId(e.target.value)}
-                className={`min-h-[48px] rounded-xl border px-2 text-sm font-bold touch-manipulation sm:min-h-[44px] ${
-                  light ? "border-emerald-200 bg-white" : "border-white/10 bg-black/30 text-white"
-                }`}
+                className="min-h-[48px] touch-manipulation sm:min-h-[44px]"
               >
                 {households.map((h) => (
                   <option key={h.id} value={h.id}>
                     {h.name}
                   </option>
                 ))}
-              </select>
+              </FamilySelect>
             </label>
           ) : (
             <p className="text-sm font-black text-slate-900 dark:text-white">{households[0]?.name}</p>
@@ -545,16 +548,15 @@ export function FamilyHouseholdWorkspace({ yellowWindowDays = 10 }: { yellowWind
 
           {detail?.membership.role === "owner" && !familyWritesPaused ? (
             <div className="flex flex-col gap-2 sm:flex-row">
-              <input
+              <FamilyInput
+                light={light}
                 type="email"
                 inputMode="email"
                 autoComplete="email"
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 placeholder="family@email.com"
-                className={`min-h-[48px] flex-1 rounded-xl border px-3 text-sm font-semibold touch-manipulation sm:min-h-[44px] ${
-                  light ? "border-emerald-200 bg-white" : "border-white/10 bg-black/30 text-white"
-                }`}
+                className="min-h-[48px] flex-1 touch-manipulation sm:min-h-[44px]"
               />
               <button
                 type="button"

@@ -781,7 +781,7 @@ function SchedulePeriodOverlay({
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
           <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -791,7 +791,7 @@ function SchedulePeriodOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Day (0=Mon … 6=Sun)</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Day (0=Mon … 6=Sun)</FamilyFieldLabel>
           <FamilySelect light={light} value={dayOfWeek} onChange={(e) => setDayOfWeek(e.target.value)}>
             {SCHEDULE_DAY_LABELS.map((label, i) => (
               <option key={label} value={String(i)}>
@@ -801,23 +801,23 @@ function SchedulePeriodOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Period #</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Period #</FamilyFieldLabel>
           <FamilyInput light={light} inputMode="numeric" value={periodOrder} onChange={(e) => setPeriodOrder(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Start</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Start</FamilyFieldLabel>
           <FamilyInput light={light} type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>End</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>End</FamilyFieldLabel>
           <FamilyInput light={light} type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
           <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Teacher</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Teacher</FamilyFieldLabel>
           <FamilyInput light={light} value={teacherName} onChange={(e) => setTeacherName(e.target.value)} />
         </div>
       </div>
@@ -880,7 +880,7 @@ function ExamScheduleOverlay({
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
           <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -890,27 +890,27 @@ function ExamScheduleOverlay({
           </FamilySelect>
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Title</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
           <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
           <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Date</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Date</FamilyFieldLabel>
           <FamilyInput light={light} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Start time (optional)</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Start time (optional)</FamilyFieldLabel>
           <FamilyInput light={light} type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Room</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Room</FamilyFieldLabel>
           <FamilyInput light={light} value={room} onChange={(e) => setRoom(e.target.value)} />
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Notes</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Notes</FamilyFieldLabel>
           <FamilyTextarea light={light} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </div>
       </div>
@@ -972,7 +972,7 @@ function TeacherNoteOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
           <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -982,15 +982,15 @@ function TeacherNoteOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
           <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Teacher</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Teacher</FamilyFieldLabel>
           <FamilyInput light={light} value={teacherName} onChange={(e) => setTeacherName(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Note</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Note</FamilyFieldLabel>
           <FamilyTextarea light={light} value={body} onChange={(e) => setBody(e.target.value)} />
         </div>
       </div>
@@ -1052,7 +1052,7 @@ function FeePaymentOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
           <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -1062,23 +1062,23 @@ function FeePaymentOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Term label</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Term label</FamilyFieldLabel>
           <FamilyInput light={light} value={term} onChange={(e) => setTerm(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Paid date</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Paid date</FamilyFieldLabel>
           <FamilyInput light={light} type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Amount (NPR)</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Amount (NPR)</FamilyFieldLabel>
           <FamilyInput light={light} inputMode="numeric" value={amountNpr} onChange={(e) => setAmountNpr(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Method</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Method</FamilyFieldLabel>
           <FamilyInput light={light} value={method} onChange={(e) => setMethod(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Reference (optional)</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Reference (optional)</FamilyFieldLabel>
           <FamilyInput light={light} value={reference} onChange={(e) => setReference(e.target.value)} />
         </div>
       </div>
@@ -1140,7 +1140,7 @@ function ExamScoreOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
           <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -1150,23 +1150,23 @@ function ExamScoreOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Assessment title</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Assessment title</FamilyFieldLabel>
           <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
           <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Date</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Date</FamilyFieldLabel>
           <FamilyInput light={light} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Score % (optional)</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Score % (optional)</FamilyFieldLabel>
           <FamilyInput light={light} inputMode="numeric" value={scorePct} onChange={(e) => setScorePct(e.target.value)} placeholder="Leave blank if N/A" />
         </div>
         <div>
-          <FamilyFieldLabel light>Grade label</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Grade label</FamilyFieldLabel>
           <FamilyInput light={light} value={gradeLabel} onChange={(e) => setGradeLabel(e.target.value)} placeholder="A, B+, Pass…" />
         </div>
       </div>
@@ -1210,15 +1210,15 @@ function GpaSnapshotOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Date</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Date</FamilyFieldLabel>
           <FamilyInput light={light} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>GPA (0–4)</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>GPA (0–4)</FamilyFieldLabel>
           <FamilyInput light={light} inputMode="decimal" value={gpaVal} onChange={(e) => setGpaVal(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Term label</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Term label</FamilyFieldLabel>
           <FamilyInput light={light} value={term} onChange={(e) => setTerm(e.target.value)} />
         </div>
       </div>
@@ -1283,7 +1283,7 @@ function HomeworkFormOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
           <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -1293,15 +1293,15 @@ function HomeworkFormOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
           <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Task</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Task</FamilyFieldLabel>
           <FamilyTextarea light={light} value={task} onChange={(e) => setTask(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Due</FamilyFieldLabel>
+          <FamilyFieldLabel light={light}>Due</FamilyFieldLabel>
           <FamilyInput light={light} value={due} onChange={(e) => setDue(e.target.value)} placeholder="Tomorrow, Mon, …" />
         </div>
         <label className={`flex cursor-pointer items-center gap-2 text-sm font-bold ${familyHeadingClass(light)}`}>

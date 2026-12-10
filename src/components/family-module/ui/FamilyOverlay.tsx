@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { familyModalPanelClass } from "@/components/family-module/ui/family-input-theme";
 
 type FamilyOverlayProps = {
   open: boolean;
@@ -48,9 +49,7 @@ export function FamilyOverlay({ open, onClose, title, description, light, childr
 
   if (!mounted || !open) return null;
 
-  const panel = light
-    ? "border-emerald-200/80 bg-gradient-to-b from-white via-white to-emerald-50/90 text-slate-900 shadow-[0_-12px_48px_-12px_rgba(0,0,0,0.12)] sm:shadow-[0_24px_64px_-12px_rgba(16,185,129,0.18)]"
-    : "border-emerald-500/20 bg-gradient-to-b from-[#041a14]/98 via-[#030d0b]/98 to-black/95 text-zinc-100 shadow-[0_-16px_48px_-8px_rgba(0,0,0,0.55)] sm:shadow-[0_24px_80px_-12px_rgba(16,185,129,0.12)]";
+  const panel = familyModalPanelClass(light);
 
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center sm:p-4" role="presentation">
@@ -99,7 +98,7 @@ export function FamilyOverlay({ open, onClose, title, description, light, childr
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
         {footer ? (
           <div
-            className={`shrink-0 border-t px-4 py-3 sm:px-5 ${light ? "border-emerald-200/60 bg-white/80" : "border-emerald-500/12 bg-black/30"}`}
+            className={`shrink-0 border-t px-4 py-3 sm:px-5 ${light ? "border-emerald-200/60 bg-white/80" : "border-emerald-500/12 bg-[#071D17]"}`}
           >
             {footer}
           </div>
