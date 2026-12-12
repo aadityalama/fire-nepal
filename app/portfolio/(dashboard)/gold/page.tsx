@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import { Manrope } from "next/font/google";
+import localFont from "next/font/local";
 import { PortfolioGoldPage } from "@/components/portfolio/portfolio-route-views";
 
-const manrope = Manrope({
-  subsets: ["latin"],
+const manrope = localFont({
+  src: "../../../fonts/manrope/Manrope-Variable.woff2",
   variable: "--font-gs-premium",
   display: "swap",
-  weight: ["500", "600", "700", "800"],
+  weight: "500 800",
 });
 
 export const metadata: Metadata = {
