@@ -23,7 +23,13 @@ import { vaultDeleteBlob, vaultDownloadBlob, vaultGetBlob, vaultPutBlob } from "
 import { newFamilyId } from "@/lib/family-module/id";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 import { FamilyBtnGhost, FamilyBtnPrimary } from "@/components/family-module/ui/family-module-buttons";
-import { FamilyFieldLabel, FamilyInput, FamilySelect, FamilyTextarea } from "@/components/family-module/ui/FamilyFormFields";
+import {
+  FamilyFieldLabel,
+  FamilyFileInput,
+  FamilyInput,
+  FamilySelect,
+  FamilyTextarea,
+} from "@/components/family-module/ui/FamilyFormFields";
 import { FamilyOverlay } from "@/components/family-module/ui/FamilyOverlay";
 import { FamilyGlassCard, FamilySectionTitle, familyHeadingClass, familyMutedText } from "./FamilyUiPrimitives";
 
@@ -455,8 +461,8 @@ function FeeOverlay({
     <FamilyOverlay open onClose={onClose} title="Record fee payment" light={light}>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
-          <FamilySelect light value={childId} onChange={(e) => setChildId(e.target.value)}>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
+          <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -465,24 +471,24 @@ function FeeOverlay({
           </FamilySelect>
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Term / label</FamilyFieldLabel>
-          <FamilyInput light value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Term 3 · 2026" />
+          <FamilyFieldLabel light={light}>Term / label</FamilyFieldLabel>
+          <FamilyInput light={light} value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Term 3 · 2026" />
         </div>
         <div>
-          <FamilyFieldLabel light>Paid on</FamilyFieldLabel>
-          <FamilyInput light type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} />
+          <FamilyFieldLabel light={light}>Paid on</FamilyFieldLabel>
+          <FamilyInput light={light} type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Amount (NPR)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <FamilyFieldLabel light={light}>Amount (NPR)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Method</FamilyFieldLabel>
-          <FamilyInput light value={method} onChange={(e) => setMethod(e.target.value)} />
+          <FamilyFieldLabel light={light}>Method</FamilyFieldLabel>
+          <FamilyInput light={light} value={method} onChange={(e) => setMethod(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Reference (optional)</FamilyFieldLabel>
-          <FamilyInput light value={reference} onChange={(e) => setReference(e.target.value)} />
+          <FamilyFieldLabel light={light}>Reference (optional)</FamilyFieldLabel>
+          <FamilyInput light={light} value={reference} onChange={(e) => setReference(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -535,8 +541,8 @@ function ExamOverlay({
     <FamilyOverlay open onClose={onClose} title="Add exam result" light={light}>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Child</FamilyFieldLabel>
-          <FamilySelect light value={childId} onChange={(e) => setChildId(e.target.value)}>
+          <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
+          <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -545,24 +551,24 @@ function ExamOverlay({
           </FamilySelect>
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Exam title</FamilyFieldLabel>
-          <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
+          <FamilyFieldLabel light={light}>Exam title</FamilyFieldLabel>
+          <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Date</FamilyFieldLabel>
-          <FamilyInput light type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <FamilyFieldLabel light={light}>Date</FamilyFieldLabel>
+          <FamilyInput light={light} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Subject</FamilyFieldLabel>
-          <FamilyInput light value={subject} onChange={(e) => setSubject(e.target.value)} />
+          <FamilyFieldLabel light={light}>Subject</FamilyFieldLabel>
+          <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Grade label</FamilyFieldLabel>
-          <FamilyInput light value={gradeLabel} onChange={(e) => setGradeLabel(e.target.value)} placeholder="A, Pass…" />
+          <FamilyFieldLabel light={light}>Grade label</FamilyFieldLabel>
+          <FamilyInput light={light} value={gradeLabel} onChange={(e) => setGradeLabel(e.target.value)} placeholder="A, Pass…" />
         </div>
         <div>
-          <FamilyFieldLabel light>Score % (optional)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={score} onChange={(e) => setScore(e.target.value)} />
+          <FamilyFieldLabel light={light}>Score % (optional)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={score} onChange={(e) => setScore(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -612,12 +618,12 @@ function ReminderOverlay({
   const [note, setNote] = useState("");
   return (
     <FamilyOverlay open onClose={onClose} title="Document reminder" light={light}>
-      <FamilyFieldLabel light>Title</FamilyFieldLabel>
-      <FamilyInput light className="mb-3" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <FamilyFieldLabel light>Due date</FamilyFieldLabel>
-      <FamilyInput light className="mb-3" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-      <FamilyFieldLabel light>Child (optional)</FamilyFieldLabel>
-      <FamilySelect light className="mb-3" value={childId} onChange={(e) => setChildId(e.target.value)}>
+      <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+      <FamilyInput light={light} className="mb-3" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <FamilyFieldLabel light={light}>Due date</FamilyFieldLabel>
+      <FamilyInput light={light} className="mb-3" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
+      <FamilyFieldLabel light={light}>Child (optional)</FamilyFieldLabel>
+      <FamilySelect light={light} className="mb-3" value={childId} onChange={(e) => setChildId(e.target.value)}>
         <option value="">Family</option>
         {childrenList.map((c) => (
           <option key={c.id} value={c.id}>
@@ -625,8 +631,8 @@ function ReminderOverlay({
           </option>
         ))}
       </FamilySelect>
-      <FamilyFieldLabel light>Note</FamilyFieldLabel>
-      <FamilyTextarea light value={note} onChange={(e) => setNote(e.target.value)} />
+      <FamilyFieldLabel light={light}>Note</FamilyFieldLabel>
+      <FamilyTextarea light={light} value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel
@@ -711,12 +717,12 @@ function UploadOverlay({
       {err ? <p className="mb-3 text-sm font-bold text-rose-600 dark:text-rose-300">{err}</p> : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Title</FamilyFieldLabel>
-          <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
+          <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+          <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Category</FamilyFieldLabel>
-          <FamilySelect light value={category} onChange={(e) => setCategory(e.target.value as VaultDocumentCategory)}>
+          <FamilyFieldLabel light={light}>Category</FamilyFieldLabel>
+          <FamilySelect light={light} value={category} onChange={(e) => setCategory(e.target.value as VaultDocumentCategory)}>
             {DOC_CATS.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.label}
@@ -725,8 +731,8 @@ function UploadOverlay({
           </FamilySelect>
         </div>
         <div>
-          <FamilyFieldLabel light>Child (optional)</FamilyFieldLabel>
-          <FamilySelect light value={childId} onChange={(e) => setChildId(e.target.value)}>
+          <FamilyFieldLabel light={light}>Child (optional)</FamilyFieldLabel>
+          <FamilySelect light={light} value={childId} onChange={(e) => setChildId(e.target.value)}>
             <option value="">Family</option>
             {childrenList.map((c) => (
               <option key={c.id} value={c.id}>
@@ -736,16 +742,12 @@ function UploadOverlay({
           </FamilySelect>
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>File</FamilyFieldLabel>
-          <input
-            type="file"
-            className={`block w-full text-sm ${light ? "text-slate-700" : "text-zinc-200"}`}
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-          />
+          <FamilyFieldLabel light={light}>File</FamilyFieldLabel>
+          <FamilyFileInput light={light} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </div>
         <div className="sm:col-span-2">
-          <FamilyFieldLabel light>Notes</FamilyFieldLabel>
-          <FamilyTextarea light value={notes} onChange={(e) => setNotes(e.target.value)} />
+          <FamilyFieldLabel light={light}>Notes</FamilyFieldLabel>
+          <FamilyTextarea light={light} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">

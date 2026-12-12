@@ -2,7 +2,9 @@
  * Finance Emergency Fund plan — single source of truth for amounts & targets.
  *
  * Emergency Fund 3.0:
- * - Monthly protection basis SoT: Budget Planner (effective monthly / essential selection)
+ * - Full Lifestyle monthly protection basis SoT: Budget Planner Monthly Total
+ *   (`computeBudgetPlannerMonthlyTotal` / effective monthly)
+ * - Essential Only: intentional category selection from the same budget records
  * - Balance SoT: designated emergency reserve (cashflow `emergencyCashReserve` + ledger)
  *
  * Income Tracker and Expense Tracker are intentionally NOT used for sizing.

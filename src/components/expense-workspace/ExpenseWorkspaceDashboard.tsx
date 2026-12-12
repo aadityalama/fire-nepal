@@ -4,11 +4,15 @@ import {
   ArrowLeft,
   Bell,
   CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   FileText,
   Mail,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -24,7 +28,6 @@ import {
   buildCommandCenterInsights,
   buildNotifications,
   buildUpcomingBuckets,
-  categoryBreakdown,
   categoryIcon,
   formatDisplayDate,
   formatExpenseRepeatReminder,
@@ -33,7 +36,6 @@ import {
   getExpenseStatus,
   matchesFilter,
   matchesSearch,
-  monthSpending,
   NOTIFICATION_DOT,
   sortByDueDate,
   STATUS_STYLES,
@@ -41,7 +43,14 @@ import {
   type ExpenseFilter,
 } from "@/components/expense-workspace/expense-workspace-utils";
 import { fetchBudgetRecords } from "@/lib/budget/budget-api";
-import { monthlyComparisonData } from "@/lib/expense-analytics";
+import { computeBudgetPlannerMonthlyTotal } from "@/lib/budget/monthly-total";
+import {
+  aggregateExpenseDashboard,
+  buildExpenseReportingPeriod,
+  currentExpenseMonthKey,
+  shiftExpenseMonthKey,
+  type ExpenseReportingPeriodMode,
+} from "@/lib/expense-workspace/expense-dashboard-analytics";
 import { DEFAULT_FINANCE_CATEGORY_ID, getFinanceCategoryLabel, normalizeFinanceCategory } from "@/lib/finance/categories";
 import {
   loadExpenseWorkspaceUiState,
@@ -54,12 +63,24 @@ import {
 import type { Expense, RoommateProfile } from "@/lib/expense-utils";
 import { useFireTheme } from "@/contexts/FireThemeContext";
 
-const ExpenseWorkspaceTrendChart = dynamic(
-  () => import("@/components/expense-workspace/ExpenseWorkspaceTrendChart").then((mod) => mod.ExpenseWorkspaceTrendChart),
+const ExpenseMonthlyBreakdownChart = dynamic(
+  () =>
+    import("@/components/expense-workspace/ExpenseMonthlyBreakdownChart").then(
+      (mod) => mod.ExpenseMonthlyBreakdownChart,
+    ),
   { ssr: false, loading: () => null },
 );
 
 const FILTERS: ExpenseFilter[] = ["All", "Today", "This Week", "This Month", "Upcoming", "Recurring"];
+
+const PAYMENT_METHOD_OPTIONS = [
+  "Bank Transfer",
+  "Cash",
+  "eSewa",
+  "Khalti",
+  "Card",
+  "Other",
+] as const;
 
 const REPEAT_OPTIONS: Array<{ id: ExpenseRepeat; label: string }> = [
   { id: "Never", label: "None" },
@@ -84,11 +105,18 @@ const PRIORITY_STYLES = {
   low: "border-sky-300/30 bg-sky-500/12 text-sky-100",
 } as const;
 
+/** Silent defaults when Account / Due Date / advanced reminder timing are not collected in the UI. */
+const DEFAULT_WORKSPACE_ACCOUNT = "Personal";
+const DEFAULT_PAYMENT_METHOD = "Bank Transfer";
+const DEFAULT_REMINDER_TIMING: ExpenseReminderTiming = "On Due Date";
+const DEFAULT_REMINDER_TIME = "09:00";
+
 type WorkspaceForm = {
   title: string;
   amount: string;
   category: string;
   expenseDate: string;
+  paymentMethod: string;
   repeat: ExpenseRepeat;
   notes: string;
 };
@@ -99,16 +127,11 @@ function emptyForm(today: string): WorkspaceForm {
     amount: "",
     category: DEFAULT_FINANCE_CATEGORY_ID,
     expenseDate: today,
+    paymentMethod: DEFAULT_PAYMENT_METHOD,
     repeat: "Never",
     notes: "",
   };
 }
-
-/** Silent defaults when Account / Due Date / advanced reminder timing are not collected in the UI. */
-const DEFAULT_WORKSPACE_ACCOUNT = "Personal";
-const DEFAULT_PAYMENT_METHOD = "Bank Transfer";
-const DEFAULT_REMINDER_TIMING: ExpenseReminderTiming = "On Due Date";
-const DEFAULT_REMINDER_TIME = "09:00";
 
 export type ExpenseWorkspaceDashboardProps = {
   expenses: Expense[];
@@ -116,12 +139,16 @@ export type ExpenseWorkspaceDashboardProps = {
   profiles: Record<string, RoommateProfile>;
   selectedMonthKey: string;
   hydrated: boolean;
+  /** Bumps when workspace meta is persisted so dashboard totals refresh immediately. */
+  metaRevision?: number;
+  budgetError?: string | null;
   onAddExpense: () => void;
   onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (expense: Expense) => void;
   onDuplicateExpense: (expense: Expense) => void;
   onSaveWorkspaceMeta: (expenseId: number, meta: ExpenseWorkspaceMeta) => void;
-  onMarkPaid: (expenseId: number, paidAt: string) => void;
+  onMarkPaid: (expenseId: number, paidAt: string) => void | Promise<void>;
+  onUnmarkPaid?: (expenseId: number) => void | Promise<void>;
   onOpenLegacyAnalytics: () => void;
   onOpenLegacyHistory: () => void;
   onSubmitWorkspaceExpense: (payload: {
@@ -143,44 +170,69 @@ export type ExpenseWorkspaceDashboardProps = {
 
 export function ExpenseWorkspaceDashboard({
   expenses,
-  members,
-  profiles,
+  members: _members,
+  profiles: _profiles,
   selectedMonthKey,
   hydrated,
-  onAddExpense,
+  metaRevision = 0,
+  budgetError = null,
+  onAddExpense: _onAddExpense,
   onEditExpense,
   onDeleteExpense,
   onDuplicateExpense,
-  onSaveWorkspaceMeta,
+  onSaveWorkspaceMeta: _onSaveWorkspaceMeta,
   onMarkPaid,
+  onUnmarkPaid,
   onOpenLegacyAnalytics,
   onOpenLegacyHistory,
   onSubmitWorkspaceExpense,
 }: ExpenseWorkspaceDashboardProps) {
+  void _members;
+  void _profiles;
+  void _onAddExpense;
+  void _onSaveWorkspaceMeta;
   const { resolvedTheme } = useFireTheme();
   const light = resolvedTheme === "light";
   const todayIso = new Date().toISOString().slice(0, 10);
-
-  const [uiState, setUiState] = useState(() => loadExpenseWorkspaceUiState());
+  const [readNotificationIds, setReadNotificationIds] = useState(
+    () => loadExpenseWorkspaceUiState().readNotificationIds,
+  );
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ExpenseFilter>("All");
+  const [registerOpen, setRegisterOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [detailExpense, setDetailExpense] = useState<Expense | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [savePending, setSavePending] = useState(false);
   const [form, setForm] = useState<WorkspaceForm>(() => emptyForm(todayIso));
   const [calendarMonth, setCalendarMonth] = useState(() => new Date());
   const [selectedCalendarDate, setSelectedCalendarDate] = useState(todayIso);
   const [chartsReady, setChartsReady] = useState(false);
   const [monthlyBudgetTotal, setMonthlyBudgetTotal] = useState<number | null>(null);
   const [budgetLoaded, setBudgetLoaded] = useState(false);
+  const [budgetFetchError, setBudgetFetchError] = useState<string | null>(null);
+  const [periodMode, setPeriodMode] = useState<ExpenseReportingPeriodMode>("monthly");
+  const [reportingMonthKey, setReportingMonthKey] = useState(
+    () => selectedMonthKey || currentExpenseMonthKey(),
+  );
+  const [reportingYear, setReportingYear] = useState(() => {
+    const key = selectedMonthKey || currentExpenseMonthKey();
+    return Number(key.slice(0, 4)) || new Date().getFullYear();
+  });
+  const [statusActionPending, setStatusActionPending] = useState(false);
+  const [localMetaEpoch, setLocalMetaEpoch] = useState(0);
+  const metaSyncKey = `${metaRevision}:${localMetaEpoch}:${expenses.map((expense) => expense.id).join(",")}`;
+  const uiState = useMemo(() => {
+    void metaSyncKey;
+    return loadExpenseWorkspaceUiState();
+  }, [metaSyncKey]);
 
   useEffect(() => {
-    saveExpenseWorkspaceUiState(uiState);
-  }, [uiState]);
-
-  useEffect(() => {
-    setUiState(loadExpenseWorkspaceUiState());
-  }, [expenses]);
+    saveExpenseWorkspaceUiState({
+      ...uiState,
+      readNotificationIds,
+    });
+  }, [uiState, readNotificationIds]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setChartsReady(true), 480);
@@ -192,24 +244,50 @@ export function ExpenseWorkspaceDashboard({
     void fetchBudgetRecords()
       .then((records) => {
         if (!alive) return;
-        const total = records.reduce((sum, item) => sum + Math.max(0, item.monthlyBudgetNpr), 0);
+        const total = computeBudgetPlannerMonthlyTotal(records);
         setMonthlyBudgetTotal(records.length > 0 ? total : null);
+        setBudgetFetchError(null);
         setBudgetLoaded(true);
       })
-      .catch(() => {
+      .catch((error) => {
         if (!alive) return;
         setMonthlyBudgetTotal(null);
         setBudgetLoaded(true);
+        setBudgetFetchError(error instanceof Error ? error.message : "Could not load budget");
       });
     return () => {
       alive = false;
     };
-  }, [expenses.length]);
+  }, [expenses.length, metaRevision]);
 
   const metaMap = uiState.meta;
-  const notifications = useMemo(() => buildNotifications(expenses, metaMap), [expenses, metaMap]);
-  const unreadCount = notifications.filter((item) => !uiState.readNotificationIds.includes(item.id)).length;
+  const reportingPeriod = useMemo(
+    () =>
+      buildExpenseReportingPeriod({
+        mode: periodMode,
+        monthKey: reportingMonthKey,
+        year: reportingYear,
+      }),
+    [periodMode, reportingMonthKey, reportingYear],
+  );
 
+  const dashboard = useMemo(
+    () =>
+      aggregateExpenseDashboard({
+        expenses,
+        metaMap,
+        period: reportingPeriod,
+        monthlyBudgetNpr: monthlyBudgetTotal,
+        now: new Date(),
+        hasLoaded: hydrated && budgetLoaded,
+      }),
+    [expenses, metaMap, reportingPeriod, monthlyBudgetTotal, hydrated, budgetLoaded],
+  );
+
+  const notifications = useMemo(() => buildNotifications(expenses, metaMap), [expenses, metaMap]);
+  const unreadCount = notifications.filter((item) => !readNotificationIds.includes(item.id)).length;
+
+  /** Expense Register searches full history — independent of dashboard reporting period. */
   const filteredExpenses = useMemo(() => {
     return sortByDueDate(expenses, metaMap).filter(
       (expense) => matchesFilter(expense, metaMap[expense.id], filter) && matchesSearch(expense, metaMap[expense.id], search),
@@ -217,17 +295,7 @@ export function ExpenseWorkspaceDashboard({
   }, [expenses, metaMap, filter, search]);
 
   const upcomingBuckets = useMemo(() => buildUpcomingBuckets(expenses, metaMap), [expenses, metaMap]);
-  const monthExpenses = useMemo(
-    () => expenses.filter((expense) => expense.date.startsWith(selectedMonthKey)),
-    [expenses, selectedMonthKey],
-  );
-  const monthTotal = useMemo(() => monthSpending(expenses, selectedMonthKey), [expenses, selectedMonthKey]);
-  const categories = useMemo(() => categoryBreakdown(monthExpenses), [monthExpenses]);
   const dueNext7 = useMemo(() => upcomingPaymentsTotal(expenses, metaMap, 7), [expenses, metaMap]);
-  const dayOfMonth = Math.max(1, new Date().getDate());
-  const dailyAverage = monthTotal > 0 ? Math.round(monthTotal / dayOfMonth) : 0;
-  const remainingBudget =
-    monthlyBudgetTotal != null && monthlyBudgetTotal > 0 ? Math.max(0, monthlyBudgetTotal - monthTotal) : null;
 
   const upcomingThisWeekCount = useMemo(() => {
     return expenses.filter((expense) => {
@@ -238,75 +306,226 @@ export function ExpenseWorkspaceDashboard({
     }).length;
   }, [expenses, metaMap]);
 
+  const insightCategories = useMemo(
+    () => dashboard.categoryBreakdown.map((item) => ({ category: item.category, total: item.totalNpr })),
+    [dashboard.categoryBreakdown],
+  );
+
   const commandInsights = useMemo(
     () =>
       buildCommandCenterInsights({
         expenses,
         metaMap,
-        selectedMonthKey,
-        monthTotal,
-        categories,
-        budgetTotalMonthly: monthlyBudgetTotal,
+        selectedMonthKey: reportingPeriod.mode === "monthly" ? reportingPeriod.monthKey : reportingMonthKey,
+        // MoM / category insights use paid cash outflows; budget-usage insight uses applicable spend.
+        monthTotal: dashboard.totalPaidCashOutflowsNpr,
+        categories: insightCategories,
+        budgetTotalMonthly:
+          reportingPeriod.mode === "monthly" ? monthlyBudgetTotal : null,
+        budgetUsagePercent: dashboard.budgetUsagePercent,
         upcomingThisWeekCount,
       }),
-    [expenses, metaMap, selectedMonthKey, monthTotal, categories, monthlyBudgetTotal, upcomingThisWeekCount],
+    [
+      expenses,
+      metaMap,
+      reportingPeriod,
+      reportingMonthKey,
+      dashboard.totalPaidCashOutflowsNpr,
+      dashboard.budgetUsagePercent,
+      insightCategories,
+      monthlyBudgetTotal,
+      upcomingThisWeekCount,
+    ],
   );
 
-  const trendData = useMemo(() => {
-    const comparison = monthlyComparisonData(expenses, "NPR", 6);
-    return comparison.labels.map((month, index) => ({
-      month,
-      spent: comparison.data[index] ?? 0,
-    }));
-  }, [expenses]);
-
   const categoryDonutStops = useMemo(() => {
-    if (monthTotal <= 0 || categories.length === 0) return "rgba(255,255,255,0.12) 0% 100%";
+    const total = dashboard.totalPaidCashOutflowsNpr;
+    const categories = dashboard.categoryBreakdown;
+    if (total <= 0 || categories.length === 0) return "rgba(255,255,255,0.12) 0% 100%";
     let cursor = 0;
     const stops: string[] = [];
     for (let i = 0; i < categories.length; i += 1) {
-      const item = categories[i];
-      const start = (cursor / monthTotal) * 100;
-      cursor += item.total;
-      const end = (cursor / monthTotal) * 100;
+      const item = categories[i]!;
+      const start = (cursor / total) * 100;
+      cursor += item.totalNpr;
+      const end = (cursor / total) * 100;
       stops.push(`${DONUT_COLORS[i % DONUT_COLORS.length]} ${start}% ${end}%`);
     }
     return stops.join(", ");
-  }, [categories, monthTotal]);
+  }, [dashboard.categoryBreakdown, dashboard.totalPaidCashOutflowsNpr]);
 
   function markNotificationRead(id: string) {
-    setUiState((current) => ({
-      ...current,
-      readNotificationIds: current.readNotificationIds.includes(id)
-        ? current.readNotificationIds
-        : [...current.readNotificationIds, id],
-    }));
+    setReadNotificationIds((current) => (current.includes(id) ? current : [...current, id]));
   }
 
   function openDetail(expense: Expense) {
     setDetailExpense(expense);
   }
 
-  function handleMarkPaid(expense: Expense) {
+  function refreshMetaFromStorage() {
+    setLocalMetaEpoch((value) => value + 1);
+  }
+
+  async function handleMarkPaid(expense: Expense) {
     const paidAt = new Date().toISOString().slice(0, 10);
-    onMarkPaid(expense.id, paidAt);
-    setDetailExpense(null);
+    setStatusActionPending(true);
+    try {
+      await Promise.resolve(onMarkPaid(expense.id, paidAt));
+      refreshMetaFromStorage();
+      setDetailExpense(null);
+    } finally {
+      setStatusActionPending(false);
+    }
+  }
+
+  async function handleUnmarkPaid(expense: Expense) {
+    if (!onUnmarkPaid) return;
+    setStatusActionPending(true);
+    try {
+      await Promise.resolve(onUnmarkPaid(expense.id));
+      refreshMetaFromStorage();
+      setDetailExpense(null);
+    } finally {
+      setStatusActionPending(false);
+    }
   }
 
   function openAdd() {
+    if (savePending) return;
     setForm(emptyForm(todayIso));
     setAddOpen(true);
   }
 
+  /** Prefill reusable fields only — never copies id, paidAt, receipt, or other txn metadata. */
+  function openRecordAgain(expense: Expense) {
+    if (savePending) return;
+    const meta = metaMap[expense.id];
+    const paymentMethod = meta?.paymentMethod?.trim() || DEFAULT_PAYMENT_METHOD;
+    setForm({
+      title: expense.title,
+      amount: String(expense.amount),
+      category: normalizeFinanceCategory(expense.category),
+      expenseDate: todayIso,
+      paymentMethod,
+      repeat: "Never",
+      notes: "",
+    });
+    setDetailExpense(null);
+    setAddOpen(true);
+  }
+
+  async function handleSaveExpense() {
+    if (savePending) return;
+    const amountNpr = Number(form.amount.replace(/[^\d.]/g, "")) || 0;
+    if (!form.title.trim() || !amountNpr) return;
+    const expenseDate = form.expenseDate || todayIso;
+    const repeat = form.repeat ?? "Never";
+    const reminderEnabled = repeat !== "Never";
+    const paymentMethod = form.paymentMethod.trim() || DEFAULT_PAYMENT_METHOD;
+    setSavePending(true);
+    try {
+      await Promise.resolve(
+        onSubmitWorkspaceExpense({
+          title: form.title.trim(),
+          amountNpr,
+          category: normalizeFinanceCategory(form.category),
+          expenseDate,
+          dueDate: expenseDate,
+          account: DEFAULT_WORKSPACE_ACCOUNT,
+          paymentMethod,
+          repeat,
+          notes: form.notes,
+          reminderEnabled,
+          reminderTiming: DEFAULT_REMINDER_TIMING,
+          reminderTime: DEFAULT_REMINDER_TIME,
+          reminderEmail: false,
+        }),
+      );
+      setAddOpen(false);
+      setForm(emptyForm(todayIso));
+    } catch {
+      /* Parent shows the Supabase error toast. */
+    } finally {
+      setSavePending(false);
+    }
+  }
+
+  function selectPeriodMode(mode: ExpenseReportingPeriodMode) {
+    setPeriodMode(mode);
+    if (mode === "yearly") {
+      setReportingYear(Number(reportingMonthKey.slice(0, 4)) || new Date().getFullYear());
+    }
+  }
+
+  function selectMonthFromBreakdown(monthKey: string) {
+    setPeriodMode("monthly");
+    setReportingMonthKey(monthKey);
+    setReportingYear(Number(monthKey.slice(0, 4)) || reportingYear);
+  }
+
+  const metricsLoading = !hydrated || !budgetLoaded;
+  const metricsFailed = Boolean(budgetError || budgetFetchError);
+
   const overviewCards = [
-    { emoji: "💸", label: "Total Spent", value: formatNpr(monthTotal) },
-    { emoji: "📊", label: "Daily Average", value: formatNpr(dailyAverage) },
-    { emoji: "🧾", label: "Transactions", value: String(monthExpenses.length) },
+    {
+      emoji: "💸",
+      label: "Total Paid",
+      value: metricsLoading ? "…" : formatNpr(dashboard.totalPaidCashOutflowsNpr),
+      hint: metricsLoading ? "Loading" : reportingPeriod.label,
+    },
+    {
+      emoji: "📊",
+      label: "Daily Average",
+      value: metricsLoading ? "…" : formatNpr(dashboard.dailyAverageNpr),
+      hint: metricsLoading ? "Loading" : `${dashboard.dailyAverageDays} day basis`,
+    },
+    {
+      emoji: "🧾",
+      label: "Paid Txns",
+      value: metricsLoading ? "…" : String(dashboard.paidTransactionCount),
+      hint: metricsLoading
+        ? "Loading"
+        : `${dashboard.pendingPaymentsCount} pending · ${dashboard.overduePaymentsCount} overdue`,
+    },
+    {
+      emoji: "📈",
+      label: "Budget Usage",
+      value: metricsLoading
+        ? "…"
+        : metricsFailed
+          ? "Unavailable"
+          : periodMode === "all_time"
+            ? "N/A for All Time"
+            : dashboard.budgetUsagePercent == null
+              ? "No budget linked"
+              : `${dashboard.budgetUsagePercent}%`,
+      hint:
+        periodMode === "all_time"
+          ? "Use Monthly/Yearly for budget %"
+          : periodMode === "yearly" && dashboard.yearlyBudgetIsEstimate
+            ? "Yearly budget estimate"
+            : "Budget-applicable paid",
+      muted: !metricsLoading && (metricsFailed || dashboard.budgetUsagePercent == null || periodMode === "all_time"),
+    },
     {
       emoji: "💰",
       label: "Remaining Budget",
-      value: !budgetLoaded ? "…" : remainingBudget == null ? "No budget linked" : formatNpr(remainingBudget),
-      muted: remainingBudget == null && budgetLoaded,
+      value: metricsLoading
+        ? "…"
+        : metricsFailed
+          ? "Unavailable"
+          : periodMode === "all_time"
+            ? "N/A for All Time"
+            : dashboard.remainingBudgetNpr == null
+              ? "No budget linked"
+              : formatNpr(dashboard.remainingBudgetNpr),
+      hint:
+        periodMode === "all_time"
+          ? "Use Monthly/Yearly vs planner"
+          : dashboard.monthlyBudgetNpr != null
+            ? `Planner monthly ${formatNpr(dashboard.monthlyBudgetNpr)}`
+            : "Link Budget Planner",
+      muted: !metricsLoading && (metricsFailed || dashboard.remainingBudgetNpr == null || periodMode === "all_time"),
     },
   ] as const;
 
@@ -363,7 +582,109 @@ export function ExpenseWorkspaceDashboard({
           </p>
         </section>
 
-        <section className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+        <section className="rounded-[1.5rem] border border-emerald-300/20 bg-gradient-to-br from-emerald-400/14 via-white/[0.05] to-lime-300/10 p-3.5 backdrop-blur-xl sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-100/55">Reporting Period</p>
+            <p className="text-xs font-bold text-lime-100">{reportingPeriod.label}</p>
+          </div>
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            {(
+              [
+                ["monthly", "Monthly"],
+                ["yearly", "Yearly"],
+                ["all_time", "All Time"],
+              ] as const
+            ).map(([mode, label]) => {
+              const selected = periodMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => selectPeriodMode(mode)}
+                  className={`min-h-[44px] rounded-2xl border px-2 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
+                    selected
+                      ? "border-lime-300/50 bg-gradient-to-r from-emerald-300 to-lime-300 text-emerald-950 shadow-md"
+                      : "border-white/10 bg-white/[0.04] text-emerald-100/70"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {periodMode === "monthly" ? (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-black/20 px-2 py-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = shiftExpenseMonthKey(reportingMonthKey, -1);
+                  setReportingMonthKey(next);
+                  setReportingYear(Number(next.slice(0, 4)));
+                }}
+                className="grid min-h-[44px] min-w-[44px] place-items-center rounded-xl text-lime-100 transition active:bg-white/10"
+                aria-label="Previous month"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <div className="min-w-0 flex-1 text-center">
+                <p className="truncate text-sm font-black text-white">{reportingPeriod.label}</p>
+                <p className="mt-0.5 text-[11px] font-semibold text-emerald-100/50">Paid expenses by expense date</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = shiftExpenseMonthKey(reportingMonthKey, 1);
+                  setReportingMonthKey(next);
+                  setReportingYear(Number(next.slice(0, 4)));
+                }}
+                className="grid min-h-[44px] min-w-[44px] place-items-center rounded-xl text-lime-100 transition active:bg-white/10"
+                aria-label="Next month"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          ) : null}
+          {periodMode === "yearly" ? (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-black/20 px-2 py-2">
+              <button
+                type="button"
+                onClick={() => setReportingYear((year) => year - 1)}
+                className="grid min-h-[44px] min-w-[44px] place-items-center rounded-xl text-lime-100 transition active:bg-white/10"
+                aria-label="Previous year"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <div className="min-w-0 flex-1 text-center">
+                <p className="truncate text-sm font-black text-white">January – December {reportingYear}</p>
+                <p className="mt-0.5 text-[11px] font-semibold text-emerald-100/50">
+                  {dashboard.yearlyBudgetIsEstimate ? "Budget estimate when history missing" : "Yearly paid totals"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportingYear((year) => year + 1)}
+                className="grid min-h-[44px] min-w-[44px] place-items-center rounded-xl text-lime-100 transition active:bg-white/10"
+                aria-label="Next year"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          ) : null}
+          {periodMode === "all_time" ? (
+            <p className="mt-3 rounded-2xl border border-white/10 bg-black/20 px-3 py-3 text-center text-xs font-semibold text-emerald-100/60">
+              Showing all historical paid expenses · Expense Register search/filters stay independent
+            </p>
+          ) : null}
+        </section>
+
+        {metricsFailed ? (
+          <div className="rounded-[1.35rem] border border-amber-300/30 bg-amber-500/10 px-4 py-3 text-sm font-semibold text-amber-50">
+            Budget metrics unavailable{budgetFetchError || budgetError ? `: ${budgetFetchError || budgetError}` : ""}. Paid
+            expense totals below still reflect the selected period.
+          </div>
+        ) : null}
+
+        <section className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5">
           {overviewCards.map((card) => (
             <motion.div
               key={card.label}
@@ -384,22 +705,51 @@ export function ExpenseWorkspaceDashboard({
               >
                 {card.value}
               </p>
+              {"hint" in card && card.hint ? (
+                <p className="mt-1 text-[10px] font-semibold leading-snug text-emerald-100/45">{card.hint}</p>
+              ) : null}
             </motion.div>
           ))}
         </section>
+
+        {(dashboard.investmentTransferNpr > 0 ||
+          dashboard.emergencyContributionNpr > 0 ||
+          dashboard.savingsTransferNpr > 0) &&
+        !metricsLoading ? (
+          <section className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-3">
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100/45">Investment transfers</p>
+              <p className="mt-1 text-sm font-black text-lime-100">{formatNpr(dashboard.investmentTransferNpr)}</p>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-3">
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100/45">Emergency fund</p>
+              <p className="mt-1 text-sm font-black text-lime-100">{formatNpr(dashboard.emergencyContributionNpr)}</p>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-3">
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100/45">Savings transfers</p>
+              <p className="mt-1 text-sm font-black text-lime-100">{formatNpr(dashboard.savingsTransferNpr)}</p>
+            </div>
+          </section>
+        ) : null}
 
         <section className="rounded-[1.65rem] border border-white/10 bg-white/[0.055] p-4 backdrop-blur-xl sm:p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-black uppercase tracking-[0.16em] text-emerald-100/55">Spending by Category</h2>
-              <p className="mt-1 text-xs font-semibold text-emerald-100/45">This month · NPR only</p>
+              <p className="mt-1 text-xs font-semibold text-emerald-100/45">
+                {reportingPeriod.label} · paid only · NPR-normalized
+              </p>
             </div>
             <button type="button" onClick={onOpenLegacyAnalytics} className="text-xs font-black text-lime-200">
               Full analytics
             </button>
           </div>
-          {categories.length === 0 ? (
-            <p className="py-6 text-center text-sm font-semibold text-emerald-100/55">No spending recorded this month.</p>
+          {metricsLoading ? (
+            <p className="py-6 text-center text-sm font-semibold text-emerald-100/55">Loading category analytics…</p>
+          ) : dashboard.categoryBreakdown.length === 0 ? (
+            <p className="py-6 text-center text-sm font-semibold text-emerald-100/55">
+              No paid spending recorded for {reportingPeriod.label}.
+            </p>
           ) : (
             <div className="grid gap-5 sm:grid-cols-[auto_1fr] sm:items-center">
               <div
@@ -409,14 +759,16 @@ export function ExpenseWorkspaceDashboard({
               >
                 <div className="grid h-[6.6rem] w-[6.6rem] place-items-center rounded-full bg-[#063326] shadow-[inset_0_0_28px_rgba(0,0,0,0.35)] sm:h-[7.35rem] sm:w-[7.35rem]">
                   <div className="text-center">
-                    <p className="text-lg font-black tracking-tight text-white sm:text-xl">{formatNpr(monthTotal)}</p>
-                    <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100/55">Spent</p>
+                    <p className="text-lg font-black tracking-tight text-white sm:text-xl">
+                      {formatNpr(dashboard.totalPaidCashOutflowsNpr)}
+                    </p>
+                    <p className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100/55">Paid</p>
                   </div>
                 </div>
               </div>
               <div className="min-w-0 space-y-2.5">
-                {categories.slice(0, 6).map((item, index) => {
-                  const share = monthTotal > 0 ? Math.round((item.total / monthTotal) * 100) : 0;
+                {dashboard.categoryBreakdown.slice(0, 6).map((item, index) => {
+                  const share = Math.round(item.shareOfCashOutflows * 100);
                   return (
                     <div key={item.category} className="flex min-w-0 items-center gap-3">
                       <span
@@ -430,7 +782,10 @@ export function ExpenseWorkspaceDashboard({
                           <p className="truncate text-sm font-black text-white">{getFinanceCategoryLabel(item.category)}</p>
                           <p className="shrink-0 text-xs font-black text-lime-100">{share}%</p>
                         </div>
-                        <p className="mt-0.5 text-xs font-bold tabular-nums text-emerald-100/60">{formatNpr(item.total)}</p>
+                        <p className="mt-0.5 text-xs font-bold tabular-nums text-emerald-100/60">
+                          {formatNpr(item.totalNpr)} · {item.transactionCount} txn
+                          {item.transactionCount === 1 ? "" : "s"}
+                        </p>
                       </div>
                     </div>
                   );
@@ -503,6 +858,185 @@ export function ExpenseWorkspaceDashboard({
           </section>
         ) : null}
 
+        <section className="overflow-hidden rounded-[1.65rem] border border-emerald-300/20 bg-gradient-to-br from-white/[0.07] via-emerald-500/10 to-lime-300/8 backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={() => setRegisterOpen((open) => !open)}
+            aria-expanded={registerOpen}
+            className="flex w-full items-center gap-3 px-4 py-4 text-left transition active:bg-white/[0.03] sm:px-5"
+          >
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-emerald-300 to-lime-300 text-emerald-950 shadow-md">
+              <FileText size={20} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-black text-white">Expense Register</h2>
+                <span className="rounded-full border border-lime-300/30 bg-lime-300/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-[0.12em] text-lime-100">
+                  {hydrated ? expenses.length : "…"} records
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs font-semibold text-emerald-100/55">Manage and record your expenses</p>
+            </div>
+            <motion.span
+              animate={{ rotate: registerOpen ? 180 : 0 }}
+              transition={{ duration: 0.22 }}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-lime-100"
+              aria-hidden
+            >
+              <ChevronDown size={18} />
+            </motion.span>
+          </button>
+
+          <AnimatePresence initial={false}>
+            {registerOpen ? (
+              <motion.div
+                key="expense-register-body"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="border-t border-white/10 px-3 pb-4 pt-3 sm:px-4">
+                  <p className="mb-3 px-1 text-[11px] font-semibold text-emerald-100/45">
+                    Register search &amp; filters · full expense history · independent of reporting period (
+                    {reportingPeriod.label})
+                  </p>
+
+                  <div className="rounded-[1.35rem] border border-white/10 bg-white/[0.045] p-3">
+                    <label className="flex min-h-[48px] items-center gap-3 rounded-2xl border border-emerald-300/15 bg-emerald-300/8 px-3.5">
+                      <Search size={17} className="shrink-0 text-lime-200" />
+                      <input
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                        placeholder="Search expenses, categories, merchant, notes..."
+                        className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-white outline-none placeholder:text-emerald-100/35"
+                      />
+                    </label>
+                    <div className="mt-2.5 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                      {FILTERS.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setFilter(chip)}
+                          className={`shrink-0 rounded-full px-3 py-2 text-xs font-black transition active:scale-[0.98] ${
+                            filter === chip
+                              ? "bg-gradient-to-r from-emerald-300 to-lime-300 text-emerald-950 shadow-md"
+                              : "border border-white/10 bg-white/[0.04] text-emerald-100/70"
+                          }`}
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mb-2 mt-4 flex flex-wrap items-center justify-between gap-2 px-1">
+                    <h3 className="text-sm font-black uppercase tracking-[0.16em] text-emerald-100/55">
+                      Expense Records
+                    </h3>
+                    <span className="text-xs font-bold text-emerald-100/45">
+                      {filteredExpenses.length} shown
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {!hydrated ? (
+                      <div className="rounded-[1.35rem] border border-white/10 bg-white/[0.04] p-5 text-center text-sm font-semibold text-emerald-100/50">
+                        Loading expense workspace...
+                      </div>
+                    ) : expenses.length === 0 ? (
+                      <div className="rounded-[1.5rem] border border-dashed border-emerald-300/25 bg-gradient-to-br from-white/[0.06] via-emerald-400/10 to-lime-300/10 px-5 py-8 text-center">
+                        <div className="mx-auto grid h-16 w-16 place-items-center rounded-[1.25rem] bg-gradient-to-br from-emerald-300/25 to-lime-300/20 text-3xl shadow-lg shadow-emerald-500/10">
+                          🧾
+                        </div>
+                        <h3 className="mt-4 text-lg font-black tracking-tight text-white">No expenses recorded yet.</h3>
+                        <p className="mx-auto mt-2 max-w-xs text-sm font-semibold leading-relaxed text-emerald-100/55">
+                          Start tracking spending to unlock insights, category charts, and upcoming payment alerts.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={openAdd}
+                          className="mt-5 inline-flex min-h-[48px] w-full max-w-xs items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-300 to-lime-300 px-6 text-sm font-black text-emerald-950 shadow-lg shadow-emerald-500/25 active:scale-[0.98]"
+                        >
+                          <Plus size={18} strokeWidth={2.5} /> Add Expense
+                        </button>
+                      </div>
+                    ) : filteredExpenses.length === 0 ? (
+                      <div className="rounded-[1.35rem] border border-dashed border-emerald-300/20 bg-emerald-300/8 p-5 text-center">
+                        <p className="text-sm font-black text-white">No expenses match register filters</p>
+                        <p className="mt-1 text-xs font-semibold text-emerald-100/55">
+                          Register filters do not change the dashboard reporting period.
+                        </p>
+                      </div>
+                    ) : (
+                      filteredExpenses.map((expense, index) => {
+                        const meta = metaMap[expense.id];
+                        const status = getExpenseStatus(expense, meta);
+                        const isRecurring = Boolean(meta?.repeat && meta.repeat !== "Never");
+                        return (
+                          <motion.article
+                            key={expense.id}
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: Math.min(index * 0.025, 0.2), duration: 0.24 }}
+                            className="rounded-[1.25rem] border border-white/10 bg-white/[0.06] p-3 shadow-[0_14px_48px_-32px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-3.5"
+                          >
+                            <button type="button" onClick={() => openDetail(expense)} className="w-full min-w-0 text-left">
+                              <div className="flex min-w-0 items-start gap-2.5">
+                                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-emerald-400 to-lime-300 text-xl shadow-md">
+                                  {categoryIcon(expense.category)}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex min-w-0 items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <h3 className="truncate text-sm font-black text-white">{expense.title}</h3>
+                                      <p className="mt-0.5 truncate text-[11px] font-semibold text-emerald-100/55">
+                                        {getFinanceCategoryLabel(expense.category)}
+                                        {isRecurring ? " · Recurring" : ""}
+                                      </p>
+                                    </div>
+                                    <div className="shrink-0 text-right">
+                                      <p className="text-sm font-black tabular-nums text-lime-100">
+                                        {formatNpr(expense.amount)}
+                                      </p>
+                                      <span
+                                        className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-black uppercase tracking-[0.1em] ${STATUS_STYLES[status.tone]}`}
+                                      >
+                                        {status.label}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="mt-2 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-bold text-emerald-100/50">
+                                    <span>{meta?.paymentMethod ?? DEFAULT_PAYMENT_METHOD}</span>
+                                    <span aria-hidden>·</span>
+                                    <span>NPR</span>
+                                    <span aria-hidden>·</span>
+                                    <span>{formatDisplayDate(expense.date)}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            </button>
+                            <div className="mt-2.5 flex justify-end border-t border-white/8 pt-2.5">
+                              <button
+                                type="button"
+                                onClick={() => openRecordAgain(expense)}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-lime-300/25 bg-lime-300/10 px-3.5 text-xs font-black text-lime-100 transition active:scale-[0.98]"
+                              >
+                                <RotateCcw size={13} /> Record Again
+                              </button>
+                            </div>
+                          </motion.article>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </section>
+
         <section className="relative overflow-hidden rounded-[1.65rem] border border-lime-300/20 bg-gradient-to-br from-lime-300/16 via-white/[0.055] to-emerald-500/10 p-4 backdrop-blur-xl">
           <div className="flex items-center gap-3">
             <span className="grid h-11 w-11 place-items-center rounded-2xl bg-lime-300 text-emerald-950">
@@ -526,124 +1060,43 @@ export function ExpenseWorkspaceDashboard({
           </div>
         </section>
 
-        <section className="rounded-[1.5rem] border border-white/10 bg-white/[0.055] p-3 backdrop-blur-xl">
-          <label className="flex min-h-[52px] items-center gap-3 rounded-2xl border border-emerald-300/15 bg-emerald-300/8 px-4">
-            <Search size={18} className="shrink-0 text-lime-200" />
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search expenses, categories, merchant, notes..."
-              className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-white outline-none placeholder:text-emerald-100/35"
-            />
-          </label>
-          <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {FILTERS.map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => setFilter(chip)}
-                className={`shrink-0 rounded-full px-3.5 py-2.5 text-xs font-black transition active:scale-[0.98] ${
-                  filter === chip
-                    ? "bg-gradient-to-r from-emerald-300 to-lime-300 text-emerald-950 shadow-md"
-                    : "border border-white/10 bg-white/[0.04] text-emerald-100/70"
-                }`}
-              >
-                {chip}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-black uppercase tracking-[0.16em] text-emerald-100/55">Recent Expenses</h2>
-            <span className="text-xs font-bold text-emerald-100/45">{filteredExpenses.length} items</span>
-          </div>
-          <div className="space-y-3">
-            {!hydrated ? (
-              <div className="rounded-[1.5rem] border border-white/10 bg-white/[0.04] p-6 text-center text-sm font-semibold text-emerald-100/50">
-                Loading expense workspace...
-              </div>
-            ) : expenses.length === 0 ? (
-              <div className="rounded-[1.75rem] border border-dashed border-emerald-300/25 bg-gradient-to-br from-white/[0.06] via-emerald-400/10 to-lime-300/10 px-6 py-10 text-center backdrop-blur-xl">
-                <div className="mx-auto grid h-20 w-20 place-items-center rounded-[1.5rem] bg-gradient-to-br from-emerald-300/25 to-lime-300/20 text-4xl shadow-lg shadow-emerald-500/10">
-                  🧾
-                </div>
-                <h3 className="mt-5 text-xl font-black tracking-tight text-white">No expenses recorded yet.</h3>
-                <p className="mx-auto mt-2 max-w-xs text-sm font-semibold leading-relaxed text-emerald-100/55">
-                  Start tracking spending to unlock insights, category charts, and upcoming payment alerts.
-                </p>
-                <button
-                  type="button"
-                  onClick={openAdd}
-                  className="mt-6 inline-flex min-h-[52px] w-full max-w-xs items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-300 to-lime-300 px-6 text-base font-black text-emerald-950 shadow-lg shadow-emerald-500/25 active:scale-[0.98]"
-                >
-                  <Plus size={20} strokeWidth={2.5} /> Add Expense
-                </button>
-              </div>
-            ) : filteredExpenses.length === 0 ? (
-              <div className="rounded-[1.5rem] border border-dashed border-emerald-300/20 bg-emerald-300/8 p-6 text-center">
-                <p className="text-sm font-black text-white">No expenses match this view</p>
-                <p className="mt-1 text-xs font-semibold text-emerald-100/55">Try another filter or clear search.</p>
-              </div>
-            ) : (
-              filteredExpenses.map((expense, index) => {
-                const meta = metaMap[expense.id];
-                const status = getExpenseStatus(expense, meta);
-                return (
-                  <motion.article
-                    key={expense.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: Math.min(index * 0.03, 0.24), duration: 0.28 }}
-                    className="rounded-[1.5rem] border border-white/10 bg-white/[0.06] p-3.5 shadow-[0_18px_60px_-34px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-4"
-                  >
-                    <button type="button" onClick={() => openDetail(expense)} className="w-full min-w-0 text-left">
-                      <div className="flex min-w-0 items-start gap-3">
-                        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-emerald-400 to-lime-300 text-2xl shadow-lg">
-                          {categoryIcon(expense.category)}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <h3 className="truncate text-base font-black text-white">{expense.title}</h3>
-                              <p className="mt-0.5 truncate text-xs font-semibold text-emerald-100/55">
-                                {getFinanceCategoryLabel(expense.category)}
-                              </p>
-                            </div>
-                            <div className="shrink-0 text-right">
-                              <p className="text-sm font-black tabular-nums text-lime-100">{formatNpr(expense.amount)}</p>
-                              <span
-                                className={`mt-1.5 inline-flex rounded-full border px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.12em] ${STATUS_STYLES[status.tone]}`}
-                              >
-                                {status.label}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-bold text-emerald-100/50">
-                            <span>{meta?.paymentMethod ?? "Bank Transfer"}</span>
-                            <span aria-hidden>·</span>
-                            <span>{formatDisplayDate(expense.date)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-                  </motion.article>
-                );
-              })
-            )}
-          </div>
-        </section>
-
         <section className="rounded-[1.5rem] border border-white/10 bg-white/[0.055] p-4 backdrop-blur-xl">
           <div className="mb-4 flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-black uppercase tracking-[0.16em] text-emerald-100/55">Monthly Trend</h2>
-              <p className="mt-1 text-xs font-semibold text-emerald-100/45">NPR-only spending trend</p>
+              <h2 className="text-sm font-black uppercase tracking-[0.16em] text-emerald-100/55">
+                Monthly Expense Breakdown
+              </h2>
+              <p className="mt-1 text-xs font-semibold text-emerald-100/45">
+                {reportingYear} · paid amount + transaction count · tap a month to open it
+              </p>
             </div>
             <CalendarDays size={18} className="text-lime-200" />
           </div>
-          <ExpenseWorkspaceTrendChart data={trendData} ready={chartsReady} />
+          <ExpenseMonthlyBreakdownChart
+            rows={dashboard.monthlyBreakdown}
+            selectedMonthKey={periodMode === "monthly" ? reportingMonthKey : undefined}
+            ready={chartsReady && hydrated}
+            onSelectMonth={selectMonthFromBreakdown}
+          />
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {dashboard.monthlyBreakdown
+              .filter((row) => row.paidTransactionCount > 0)
+              .slice(0, 4)
+              .map((row) => (
+                <button
+                  key={row.monthKey}
+                  type="button"
+                  onClick={() => selectMonthFromBreakdown(row.monthKey)}
+                  className="rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-left transition active:scale-[0.99]"
+                >
+                  <p className="text-[10px] font-black uppercase tracking-[0.12em] text-emerald-100/45">{row.shortLabel}</p>
+                  <p className="mt-1 text-xs font-black text-white">{formatNpr(row.totalPaidNpr)}</p>
+                  <p className="mt-0.5 text-[10px] font-semibold text-emerald-100/50">
+                    {row.paidTransactionCount} paid
+                  </p>
+                </button>
+              ))}
+          </div>
         </section>
 
         <ExpenseWorkspaceCalendar
@@ -703,7 +1156,7 @@ export function ExpenseWorkspaceDashboard({
                       <NotificationRow
                         key={item.id}
                         item={item}
-                        read={uiState.readNotificationIds.includes(item.id)}
+                        read={readNotificationIds.includes(item.id)}
                         onOpen={() => {
                           const expense = expenses.find((entry) => entry.id === item.expenseId);
                           markNotificationRead(item.id);
@@ -728,6 +1181,7 @@ export function ExpenseWorkspaceDashboard({
           <ExpenseDetailSheet
             expense={detailExpense}
             meta={metaMap[detailExpense.id]}
+            statusActionPending={statusActionPending}
             onClose={() => setDetailExpense(null)}
             onEdit={() => {
               onEditExpense(detailExpense);
@@ -741,7 +1195,19 @@ export function ExpenseWorkspaceDashboard({
               onDuplicateExpense(detailExpense);
               setDetailExpense(null);
             }}
-            onMarkPaid={() => handleMarkPaid(detailExpense)}
+            onRecordAgain={() => {
+              openRecordAgain(detailExpense);
+            }}
+            onMarkPaid={() => {
+              void handleMarkPaid(detailExpense);
+            }}
+            onUnmarkPaid={
+              onUnmarkPaid
+                ? () => {
+                    void handleUnmarkPaid(detailExpense);
+                  }
+                : undefined
+            }
           />
         ) : null}
       </AnimatePresence>
@@ -751,37 +1217,13 @@ export function ExpenseWorkspaceDashboard({
           <ExpenseAddSheet
             form={form}
             setForm={setForm}
-            onClose={() => setAddOpen(false)}
+            savePending={savePending}
+            onClose={() => {
+              if (savePending) return;
+              setAddOpen(false);
+            }}
             onSave={() => {
-              const amountNpr = Number(form.amount.replace(/[^\d.]/g, "")) || 0;
-              if (!form.title.trim() || !amountNpr) return;
-              const expenseDate = form.expenseDate || todayIso;
-              const repeat = form.repeat ?? "Never";
-              const reminderEnabled = repeat !== "Never";
-              void Promise.resolve(
-                onSubmitWorkspaceExpense({
-                  title: form.title.trim(),
-                  amountNpr,
-                  category: normalizeFinanceCategory(form.category),
-                  expenseDate,
-                  dueDate: expenseDate,
-                  account: DEFAULT_WORKSPACE_ACCOUNT,
-                  paymentMethod: DEFAULT_PAYMENT_METHOD,
-                  repeat,
-                  notes: form.notes,
-                  reminderEnabled,
-                  reminderTiming: DEFAULT_REMINDER_TIMING,
-                  reminderTime: DEFAULT_REMINDER_TIME,
-                  reminderEmail: false,
-                }),
-              )
-                .then(() => {
-                  setAddOpen(false);
-                  setForm(emptyForm(todayIso));
-                })
-                .catch(() => {
-                  /* Parent shows the Supabase error toast. */
-                });
+              void handleSaveExpense();
             }}
           />
         ) : null}
@@ -830,19 +1272,25 @@ function NotificationRow({
 function ExpenseDetailSheet({
   expense,
   meta,
+  statusActionPending,
   onClose,
   onEdit,
   onDelete,
   onDuplicate,
+  onRecordAgain,
   onMarkPaid,
+  onUnmarkPaid,
 }: {
   expense: Expense;
   meta?: ExpenseWorkspaceMeta;
+  statusActionPending?: boolean;
   onClose: () => void;
   onEdit: () => void;
   onDelete: () => void;
   onDuplicate: () => void;
+  onRecordAgain: () => void;
   onMarkPaid: () => void;
+  onUnmarkPaid?: () => void;
 }) {
   const status = getExpenseStatus(expense, meta);
   const dueDate = getDueDate(expense, meta);
@@ -964,14 +1412,31 @@ function ExpenseDetailSheet({
 
           <div className="mt-4 grid grid-cols-2 gap-2">
             {!meta?.paidAt ? (
-              <button type="button" onClick={onMarkPaid} className="col-span-2 min-h-[52px] rounded-2xl bg-gradient-to-r from-emerald-300 to-lime-300 text-sm font-black text-emerald-950">
-                Mark Paid
+              <button
+                type="button"
+                disabled={statusActionPending}
+                onClick={onMarkPaid}
+                className="col-span-2 min-h-[52px] rounded-2xl bg-gradient-to-r from-emerald-300 to-lime-300 text-sm font-black text-emerald-950 disabled:opacity-60"
+              >
+                {statusActionPending ? "Updating…" : "Mark Paid"}
+              </button>
+            ) : onUnmarkPaid ? (
+              <button
+                type="button"
+                disabled={statusActionPending}
+                onClick={onUnmarkPaid}
+                className="col-span-2 min-h-[52px] rounded-2xl border border-amber-300/30 bg-amber-500/12 text-sm font-black text-amber-50 disabled:opacity-60"
+              >
+                {statusActionPending ? "Updating…" : "Revert to Unpaid"}
               </button>
             ) : null}
+            <button type="button" onClick={onRecordAgain} className="min-h-[48px] rounded-2xl border border-lime-300/25 bg-lime-300/10 text-sm font-black text-lime-100">
+              <RotateCcw size={15} className="mr-1 inline" /> Record Again
+            </button>
             <button type="button" onClick={onDuplicate} className="min-h-[48px] rounded-2xl border border-white/10 bg-white/[0.04] text-sm font-black text-emerald-50">
               <Copy size={15} className="mr-1 inline" /> Duplicate
             </button>
-            <button type="button" onClick={onDelete} className="min-h-[48px] rounded-2xl border border-red-300/20 bg-red-500/10 text-sm font-black text-red-100">
+            <button type="button" onClick={onDelete} className="col-span-2 min-h-[48px] rounded-2xl border border-red-300/20 bg-red-500/10 text-sm font-black text-red-100">
               <Trash2 size={15} className="mr-1 inline" /> Delete
             </button>
           </div>
@@ -984,14 +1449,22 @@ function ExpenseDetailSheet({
 function ExpenseAddSheet({
   form,
   setForm,
+  savePending,
   onClose,
   onSave,
 }: {
   form: WorkspaceForm;
   setForm: Dispatch<SetStateAction<WorkspaceForm>>;
+  savePending: boolean;
   onClose: () => void;
   onSave: () => void;
 }) {
+  const paymentOptions = PAYMENT_METHOD_OPTIONS.includes(
+    form.paymentMethod as (typeof PAYMENT_METHOD_OPTIONS)[number],
+  )
+    ? PAYMENT_METHOD_OPTIONS
+    : ([form.paymentMethod, ...PAYMENT_METHOD_OPTIONS] as string[]);
+
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-[#020806]/85 backdrop-blur-xl">
       <motion.div
@@ -1001,12 +1474,22 @@ function ExpenseAddSheet({
         className="mx-auto flex h-full max-w-lg flex-col overflow-hidden bg-[#04140f]"
       >
         <header className="flex items-center justify-between border-b border-white/10 px-4 py-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
-          <button type="button" onClick={onClose} className="grid min-h-[44px] min-w-[44px] place-items-center rounded-full bg-white/[0.06]">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={savePending}
+            className="grid min-h-[44px] min-w-[44px] place-items-center rounded-full bg-white/[0.06] disabled:opacity-50"
+          >
             <X size={20} />
           </button>
           <h2 className="text-lg font-black">Add Expense</h2>
-          <button type="button" onClick={onSave} className="rounded-full bg-gradient-to-r from-emerald-300 to-lime-300 px-4 py-2 text-sm font-black text-emerald-950">
-            Save
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={savePending}
+            className="rounded-full bg-gradient-to-r from-emerald-300 to-lime-300 px-4 py-2 text-sm font-black text-emerald-950 disabled:opacity-60"
+          >
+            {savePending ? "Saving…" : "Save"}
           </button>
         </header>
         <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
@@ -1015,7 +1498,8 @@ function ExpenseAddSheet({
               <input
                 value={form.title}
                 onChange={(event) => setForm((current) => ({ ...current, title: event.target.value }))}
-                className="min-h-[52px] w-full rounded-2xl border border-white/10 bg-black/20 px-4 text-base font-bold text-white outline-none"
+                disabled={savePending}
+                className="min-h-[52px] w-full rounded-2xl border border-white/10 bg-black/20 px-4 text-base font-bold text-white outline-none disabled:opacity-60"
                 placeholder="Internet Bill"
               />
             </Field>
@@ -1031,17 +1515,33 @@ function ExpenseAddSheet({
                   value={form.amount}
                   onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))}
                   inputMode="numeric"
-                  className="min-w-0 flex-1 bg-transparent text-2xl font-black text-white outline-none"
+                  disabled={savePending}
+                  className="min-w-0 flex-1 bg-transparent text-2xl font-black text-white outline-none disabled:opacity-60"
                   placeholder="1,200"
                 />
               </div>
+            </Field>
+            <Field label="Payment Method">
+              <select
+                value={form.paymentMethod}
+                onChange={(event) => setForm((current) => ({ ...current, paymentMethod: event.target.value }))}
+                disabled={savePending}
+                className="min-h-[48px] w-full rounded-2xl border border-white/10 bg-black/20 px-3 text-sm font-bold text-white outline-none [color-scheme:dark] disabled:opacity-60"
+              >
+                {paymentOptions.map((method) => (
+                  <option key={method} value={method}>
+                    {method}
+                  </option>
+                ))}
+              </select>
             </Field>
             <Field label="Expense Date">
               <input
                 type="date"
                 value={form.expenseDate}
                 onChange={(event) => setForm((current) => ({ ...current, expenseDate: event.target.value }))}
-                className="min-h-[48px] w-full max-w-full rounded-2xl border border-white/10 bg-black/20 px-3 text-sm font-bold text-white outline-none [color-scheme:dark]"
+                disabled={savePending}
+                className="min-h-[48px] w-full max-w-full rounded-2xl border border-white/10 bg-black/20 px-3 text-sm font-bold text-white outline-none [color-scheme:dark] disabled:opacity-60"
               />
             </Field>
             <section className="rounded-[1.5rem] border border-white/10 bg-white/[0.055] p-4">
@@ -1053,8 +1553,9 @@ function ExpenseAddSheet({
                     <button
                       key={option.id}
                       type="button"
+                      disabled={savePending}
                       onClick={() => setForm((current) => ({ ...current, repeat: option.id }))}
-                      className={`min-h-[44px] rounded-2xl border px-2 text-xs font-black transition active:scale-[0.98] sm:text-sm ${
+                      className={`min-h-[44px] rounded-2xl border px-2 text-xs font-black transition active:scale-[0.98] sm:text-sm disabled:opacity-60 ${
                         selected
                           ? "border-lime-300/60 bg-gradient-to-r from-emerald-300/25 to-lime-300/20 text-white shadow-[0_0_24px_rgba(190,242,100,0.12)]"
                           : "border-white/10 bg-white/[0.04] text-emerald-100/70"
@@ -1079,7 +1580,8 @@ function ExpenseAddSheet({
               <textarea
                 value={form.notes}
                 onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))}
-                className="min-h-[96px] w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm font-semibold text-white outline-none"
+                disabled={savePending}
+                className="min-h-[96px] w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-sm font-semibold text-white outline-none disabled:opacity-60"
                 placeholder="Optional notes"
               />
             </Field>

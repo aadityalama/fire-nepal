@@ -84,8 +84,11 @@ export function FireSecurityDashboardPage() {
           role="status"
           className="rounded-2xl border border-amber-400/35 bg-amber-500/10 px-4 py-4 text-sm font-semibold text-amber-50"
         >
-          You followed a password reset link. Choose a new password below, then consider bookmarking this page for
-          future changes.
+          You followed a password reset link. Choose a new password below. New resets use{" "}
+          <Link href="/forgot-password" className="font-black text-amber-100 underline hover:text-white">
+            Forgot password
+          </Link>{" "}
+          (verification code or secure link → set password → sign in).
         </div>
       ) : null}
       <div className="flex flex-wrap items-start justify-between gap-4">

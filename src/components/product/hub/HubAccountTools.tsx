@@ -1,6 +1,6 @@
 "use client";
 
-import { BadgeCheck, CreditCard, Lock, Settings, UserRound } from "lucide-react";
+import { BadgeCheck, CreditCard, Lock, Receipt, Settings, UserRound } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import Link from "next/link";
 
@@ -23,6 +23,12 @@ const ACCOUNT_TOOLS: ToolLauncherItem[] = [
     title: "Membership",
     icon: BadgeCheck,
     accent: "from-amber-500/15 to-emerald-500/10",
+  },
+  {
+    href: "/dashboard/subscription-billing",
+    title: "Subscription & Billing",
+    icon: Receipt,
+    accent: "from-lime-400/15 to-emerald-500/10",
   },
   {
     href: "/dashboard/security",

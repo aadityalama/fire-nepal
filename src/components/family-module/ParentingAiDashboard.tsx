@@ -285,10 +285,10 @@ function NoteOverlay({
   };
   return (
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add parenting note" : "Edit note"} light={light}>
-      <FamilyFieldLabel light>Title</FamilyFieldLabel>
-      <FamilyInput light className="mb-3" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <FamilyFieldLabel light>Body</FamilyFieldLabel>
-      <FamilyTextarea light value={body} onChange={(e) => setBody(e.target.value)} />
+      <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+      <FamilyInput light={light} className="mb-3" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <FamilyFieldLabel light={light}>Body</FamilyFieldLabel>
+      <FamilyTextarea light={light} value={body} onChange={(e) => setBody(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel
@@ -326,16 +326,16 @@ function InsightOverlay({
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add AI card" : "Edit AI card"} light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Title</FamilyFieldLabel>
-          <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
+          <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+          <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Body</FamilyFieldLabel>
-          <FamilyTextarea light value={body} onChange={(e) => setBody(e.target.value)} />
+          <FamilyFieldLabel light={light}>Body</FamilyFieldLabel>
+          <FamilyTextarea light={light} value={body} onChange={(e) => setBody(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Tone</FamilyFieldLabel>
-          <FamilySelect light value={tone} onChange={(e) => setTone(e.target.value as AiInsight["tone"])}>
+          <FamilyFieldLabel light={light}>Tone</FamilyFieldLabel>
+          <FamilySelect light={light} value={tone} onChange={(e) => setTone(e.target.value as AiInsight["tone"])}>
             <option value="positive">Positive</option>
             <option value="watch">Watch</option>
             <option value="neutral">Neutral</option>
@@ -376,10 +376,10 @@ function AlertOverlay({
   };
   return (
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add alert" : "Edit alert"} light={light}>
-      <FamilyFieldLabel light>Title</FamilyFieldLabel>
-      <FamilyInput light className="mb-3" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <FamilyFieldLabel light>Detail</FamilyFieldLabel>
-      <FamilyTextarea light value={detail} onChange={(e) => setDetail(e.target.value)} />
+      <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+      <FamilyInput light={light} className="mb-3" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <FamilyFieldLabel light={light}>Detail</FamilyFieldLabel>
+      <FamilyTextarea light={light} value={detail} onChange={(e) => setDetail(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel
@@ -416,15 +416,15 @@ function BehaviorOverlay({
   };
   return (
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add behavior insight" : "Edit behavior insight"} light={light}>
-      <FamilyFieldLabel light>Child</FamilyFieldLabel>
-      <FamilyInput light className="mb-3" value={child} onChange={(e) => setChild(e.target.value)} list="bh-children" />
+      <FamilyFieldLabel light={light}>Child</FamilyFieldLabel>
+      <FamilyInput light={light} className="mb-3" value={child} onChange={(e) => setChild(e.target.value)} list="bh-children" />
       <datalist id="bh-children">
         {childNames.map((n) => (
           <option key={n} value={n} />
         ))}
       </datalist>
-      <FamilyFieldLabel light>Insight</FamilyFieldLabel>
-      <FamilyTextarea light value={text} onChange={(e) => setText(e.target.value)} />
+      <FamilyFieldLabel light={light}>Insight</FamilyFieldLabel>
+      <FamilyTextarea light={light} value={text} onChange={(e) => setText(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel
@@ -457,8 +457,8 @@ function RecOverlay({
   };
   return (
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add recommendation" : "Edit recommendation"} light={light}>
-      <FamilyFieldLabel light>Recommendation</FamilyFieldLabel>
-      <FamilyTextarea light value={text} onChange={(e) => setText(e.target.value)} />
+      <FamilyFieldLabel light={light}>Recommendation</FamilyFieldLabel>
+      <FamilyTextarea light={light} value={text} onChange={(e) => setText(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel

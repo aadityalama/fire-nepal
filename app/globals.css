@@ -95,9 +95,9 @@ input {
   }
 
   .fn-mobile-numeric-input,
-  input[type="number"],
-  input[inputmode="numeric"],
-  input[inputmode="decimal"] {
+  input[type="number"]:not(.family-os-control),
+  input[inputmode="numeric"]:not(.family-os-control),
+  input[inputmode="decimal"]:not(.family-os-control) {
     min-height: 56px;
     font-size: 18px !important;
     font-weight: 600 !important;
@@ -111,9 +111,9 @@ input {
     -webkit-text-size-adjust: 100%;
   }
 
-  input[type="number"]:not(.fn-mobile-numeric-input),
-  input[inputmode="numeric"]:not(.fn-mobile-numeric-input),
-  input[inputmode="decimal"]:not(.fn-mobile-numeric-input) {
+  input[type="number"]:not(.fn-mobile-numeric-input):not(.family-os-control),
+  input[inputmode="numeric"]:not(.fn-mobile-numeric-input):not(.family-os-control),
+  input[inputmode="decimal"]:not(.fn-mobile-numeric-input):not(.family-os-control) {
     height: 56px;
     border-radius: 19px;
     padding-inline: 20px;
@@ -125,9 +125,9 @@ input {
       transform 220ms ease;
   }
 
-  input[type="number"]:focus,
-  input[inputmode="numeric"]:focus,
-  input[inputmode="decimal"]:focus {
+  input[type="number"]:not(.family-os-control):focus,
+  input[inputmode="numeric"]:not(.family-os-control):focus,
+  input[inputmode="decimal"]:not(.family-os-control):focus {
     border-color: rgba(52, 211, 153, 0.78);
     box-shadow:
       0 0 0 4px rgba(16, 185, 129, 0.14),
@@ -1473,4 +1473,120 @@ html[data-fire-theme="light"] .gs-live-strip {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* =============================================================================
+   Family OS — input theme (scoped to .family-module-root)
+   Dark visual SoT: Budget Planner → Add Budget → Budget Name
+     bg-black/20 · border-white/10 · text-white · placeholder emerald-100/28
+     focus:border-emerald-300/45 · rounded-2xl · no thick focus ring
+   ============================================================================= */
+
+.family-module-root {
+  --family-os-input-bg: rgba(0, 0, 0, 0.2);
+  --family-os-input-bg-solid: #0c1814;
+  --family-os-input-text: #ffffff;
+  --family-os-input-placeholder: rgba(209, 250, 229, 0.28);
+  --family-os-input-border: rgba(255, 255, 255, 0.1);
+  --family-os-input-focus: rgba(110, 231, 183, 0.45);
+  --family-os-input-label: rgba(209, 250, 229, 0.5);
+  --family-os-modal-bg: #071d17;
+  --family-os-option-bg: #04140f;
+}
+
+html[data-fire-theme="light"] .family-module-root {
+  --family-os-input-bg: #ffffff;
+  --family-os-input-bg-solid: #ffffff;
+  --family-os-input-text: #0f172a;
+  --family-os-input-placeholder: #94a3b8;
+  --family-os-input-border: rgba(16, 185, 129, 0.28);
+  --family-os-input-focus: rgba(52, 211, 153, 0.55);
+  --family-os-input-label: #475569;
+  --family-os-modal-bg: #ffffff;
+  --family-os-option-bg: #ffffff;
+}
+
+.family-module-root .family-os-control {
+  color-scheme: dark;
+  caret-color: var(--family-os-input-text);
+  -webkit-text-fill-color: var(--family-os-input-text);
+}
+
+html[data-fire-theme="light"] .family-module-root .family-os-control {
+  color-scheme: light;
+}
+
+.family-module-root .family-os-control::placeholder {
+  color: var(--family-os-input-placeholder);
+  opacity: 1;
+  -webkit-text-fill-color: var(--family-os-input-placeholder);
+}
+
+.family-module-root .family-os-control option,
+.family-module-root select.family-os-control option {
+  background-color: var(--family-os-option-bg);
+  color: var(--family-os-input-text);
+}
+
+/* Chrome / Safari / Edge autofill — opaque stand-in for bg-black/20, white text */
+.family-module-root .family-os-control:-webkit-autofill,
+.family-module-root .family-os-control:-webkit-autofill:hover,
+.family-module-root .family-os-control:-webkit-autofill:focus,
+.family-module-root .family-os-control:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--family-os-input-text) !important;
+  caret-color: var(--family-os-input-text);
+  box-shadow: 0 0 0 1000px var(--family-os-input-bg-solid) inset !important;
+  transition: background-color 99999s ease-out 0s;
+  border-color: var(--family-os-input-border);
+}
+
+.family-module-root .family-os-control:focus {
+  border-color: var(--family-os-input-focus);
+  box-shadow: none;
+  outline: none;
+}
+
+/* Native date/time calendar indicators on dark emerald fields */
+.family-module-root .family-os-control[type="date"],
+.family-module-root .family-os-control[type="time"],
+.family-module-root .family-os-control[type="datetime-local"],
+.family-module-root .family-os-control[type="month"],
+.family-module-root .family-os-control[type="week"] {
+  color-scheme: dark;
+}
+
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="date"],
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="time"],
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="datetime-local"],
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="month"],
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="week"] {
+  color-scheme: light;
+}
+
+.family-module-root .family-os-control[type="date"]::-webkit-calendar-picker-indicator,
+.family-module-root .family-os-control[type="time"]::-webkit-calendar-picker-indicator,
+.family-module-root .family-os-control[type="datetime-local"]::-webkit-calendar-picker-indicator,
+.family-module-root .family-os-control[type="month"]::-webkit-calendar-picker-indicator,
+.family-module-root .family-os-control[type="week"]::-webkit-calendar-picker-indicator {
+  opacity: 0.85;
+  cursor: pointer;
+  filter: invert(1) brightness(1.15);
+}
+
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="date"]::-webkit-calendar-picker-indicator,
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="time"]::-webkit-calendar-picker-indicator,
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="datetime-local"]::-webkit-calendar-picker-indicator,
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="month"]::-webkit-calendar-picker-indicator,
+html[data-fire-theme="light"] .family-module-root .family-os-control[type="week"]::-webkit-calendar-picker-indicator {
+  filter: none;
+  opacity: 0.7;
+}
+
+.family-module-root .family-os-file::file-selector-button {
+  cursor: pointer;
+}
+
+/* Firefox number spinners stay readable on dark fields */
+.family-module-root .family-os-control[type="number"] {
+  -moz-appearance: textfield;
 }

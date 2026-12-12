@@ -335,24 +335,24 @@ function ChildFormOverlay({
     >
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Name</FamilyFieldLabel>
-          <FamilyInput light value={name} onChange={(e) => setName(e.target.value)} placeholder="First name" />
+          <FamilyFieldLabel light={light}>Name</FamilyFieldLabel>
+          <FamilyInput light={light} value={name} onChange={(e) => setName(e.target.value)} placeholder="First name" />
         </div>
         <div>
-          <FamilyFieldLabel light>Age</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={age} onChange={(e) => setAge(e.target.value)} />
+          <FamilyFieldLabel light={light}>Age</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={age} onChange={(e) => setAge(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>School</FamilyFieldLabel>
-          <FamilyInput light value={school} onChange={(e) => setSchool(e.target.value)} />
+          <FamilyFieldLabel light={light}>School</FamilyFieldLabel>
+          <FamilyInput light={light} value={school} onChange={(e) => setSchool(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Grade</FamilyFieldLabel>
-          <FamilyInput light value={grade} onChange={(e) => setGrade(e.target.value)} />
+          <FamilyFieldLabel light={light}>Grade</FamilyFieldLabel>
+          <FamilyInput light={light} value={grade} onChange={(e) => setGrade(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Mood tag</FamilyFieldLabel>
-          <FamilyInput light value={mood} onChange={(e) => setMood(e.target.value)} />
+          <FamilyFieldLabel light={light}>Mood tag</FamilyFieldLabel>
+          <FamilyInput light={light} value={mood} onChange={(e) => setMood(e.target.value)} />
         </div>
       </div>
     </FamilyOverlay>
@@ -417,9 +417,8 @@ function AttendanceOverlay({
       <div className="grid gap-3 sm:grid-cols-5">
         {days.map((d, index) => (
           <div key={d.label}>
-            <FamilyFieldLabel light>{d.label}</FamilyFieldLabel>
-            <FamilyInput
-              light
+            <FamilyFieldLabel light={light}>{d.label}</FamilyFieldLabel>
+            <FamilyInput light={light}
               inputMode="numeric"
               value={values[index] ?? "0"}
               onChange={(e) => {
@@ -467,16 +466,16 @@ function ExamOverlay({
     <FamilyOverlay open onClose={onClose} title="Edit exam" light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Title</FamilyFieldLabel>
-          <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
+          <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+          <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Subject / scope</FamilyFieldLabel>
-          <FamilyInput light value={subject} onChange={(e) => setSubject(e.target.value)} />
+          <FamilyFieldLabel light={light}>Subject / scope</FamilyFieldLabel>
+          <FamilyInput light={light} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Exam date</FamilyFieldLabel>
-          <FamilyInput light type="date" value={examDate} onChange={(e) => setExamDate(e.target.value)} />
+          <FamilyFieldLabel light={light}>Exam date</FamilyFieldLabel>
+          <FamilyInput light={light} type="date" value={examDate} onChange={(e) => setExamDate(e.target.value)} />
         </div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -511,8 +510,8 @@ function StreakOverlay({
   const [v, setV] = useState(String(days));
   return (
     <FamilyOverlay open onClose={onClose} title="Study streak" light={light}>
-      <FamilyFieldLabel light>Consecutive days</FamilyFieldLabel>
-      <FamilyInput light inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} />
+      <FamilyFieldLabel light={light}>Consecutive days</FamilyFieldLabel>
+      <FamilyInput light={light} inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel
@@ -551,25 +550,25 @@ function SleepOverlay({
     <FamilyOverlay open onClose={onClose} title="Sleep tracking" light={light}>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
-          <FamilyFieldLabel light>Score (0–100)</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={score} onChange={(e) => setScore(e.target.value)} />
+          <FamilyFieldLabel light={light}>Score (0–100)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={score} onChange={(e) => setScore(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Deep sleep (hours)</FamilyFieldLabel>
-          <FamilyInput light inputMode="decimal" value={deep} onChange={(e) => setDeep(e.target.value)} />
+          <FamilyFieldLabel light={light}>Deep sleep (hours)</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="decimal" value={deep} onChange={(e) => setDeep(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Bedtime</FamilyFieldLabel>
-          <FamilyInput light type="time" value={bed} onChange={(e) => setBed(e.target.value)} />
+          <FamilyFieldLabel light={light}>Bedtime</FamilyFieldLabel>
+          <FamilyInput light={light} type="time" value={bed} onChange={(e) => setBed(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Wake time</FamilyFieldLabel>
-          <FamilyInput light type="time" value={wake} onChange={(e) => setWake(e.target.value)} />
+          <FamilyFieldLabel light={light}>Wake time</FamilyFieldLabel>
+          <FamilyInput light={light} type="time" value={wake} onChange={(e) => setWake(e.target.value)} />
         </div>
       </div>
       <div className="mt-3">
-        <FamilyFieldLabel light>Note</FamilyFieldLabel>
-        <FamilyTextarea light value={note} onChange={(e) => setNote(e.target.value)} />
+        <FamilyFieldLabel light={light}>Note</FamilyFieldLabel>
+        <FamilyTextarea light={light} value={note} onChange={(e) => setNote(e.target.value)} />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
@@ -637,16 +636,16 @@ function ActivityOverlay({
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add activity" : "Edit activity"} light={light}>
       <div className="space-y-3">
         <div>
-          <FamilyFieldLabel light>Label</FamilyFieldLabel>
-          <FamilyInput light value={label} onChange={(e) => setLabel(e.target.value)} />
+          <FamilyFieldLabel light={light}>Label</FamilyFieldLabel>
+          <FamilyInput light={light} value={label} onChange={(e) => setLabel(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Minutes</FamilyFieldLabel>
-          <FamilyInput light inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value)} />
+          <FamilyFieldLabel light={light}>Minutes</FamilyFieldLabel>
+          <FamilyInput light={light} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value)} />
         </div>
         <div>
-          <FamilyFieldLabel light>Bar color</FamilyFieldLabel>
-          <FamilySelect light value={color} onChange={(e) => setColor(e.target.value)}>
+          <FamilyFieldLabel light={light}>Bar color</FamilyFieldLabel>
+          <FamilySelect light={light} value={color} onChange={(e) => setColor(e.target.value)}>
             {ACTIVITY_COLORS.map((c) => (
               <option key={c} value={c}>
                 {c.replace("bg-", "").replace("/", " ")}

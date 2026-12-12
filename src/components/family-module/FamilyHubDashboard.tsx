@@ -339,8 +339,8 @@ function ScoreOverlay({
   const [v, setV] = useState(String(score));
   return (
     <FamilyOverlay open onClose={onClose} title="Stability score" light={light}>
-      <FamilyFieldLabel light>Score (0–100)</FamilyFieldLabel>
-      <FamilyInput light inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} />
+      <FamilyFieldLabel light={light}>Score (0–100)</FamilyFieldLabel>
+      <FamilyInput light={light} inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} />
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
           Cancel
@@ -377,14 +377,14 @@ function HubBillOverlay({
   return (
     <FamilyOverlay open onClose={onClose} title="Edit bill" light={light}>
       <div className="space-y-3">
-        <FamilyFieldLabel light>Label</FamilyFieldLabel>
-        <FamilyInput light value={label} onChange={(e) => setLabel(e.target.value)} />
-        <FamilyFieldLabel light>Amount (NPR)</FamilyFieldLabel>
-        <FamilyInput light inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
-        <FamilyFieldLabel light>Due in (days)</FamilyFieldLabel>
-        <FamilyInput light inputMode="numeric" value={due} onChange={(e) => setDue(e.target.value)} />
-        <FamilyFieldLabel light>Category</FamilyFieldLabel>
-        <FamilyInput light value={cat} onChange={(e) => setCat(e.target.value)} />
+        <FamilyFieldLabel light={light}>Label</FamilyFieldLabel>
+        <FamilyInput light={light} value={label} onChange={(e) => setLabel(e.target.value)} />
+        <FamilyFieldLabel light={light}>Amount (NPR)</FamilyFieldLabel>
+        <FamilyInput light={light} inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        <FamilyFieldLabel light={light}>Due in (days)</FamilyFieldLabel>
+        <FamilyInput light={light} inputMode="numeric" value={due} onChange={(e) => setDue(e.target.value)} />
+        <FamilyFieldLabel light={light}>Category</FamilyFieldLabel>
+        <FamilyInput light={light} value={cat} onChange={(e) => setCat(e.target.value)} />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
@@ -431,14 +431,14 @@ function HubGoalOverlay({
   return (
     <FamilyOverlay open onClose={onClose} title="Edit goal" light={light}>
       <div className="space-y-3">
-        <FamilyFieldLabel light>Title</FamilyFieldLabel>
-        <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
-        <FamilyFieldLabel light>Progress %</FamilyFieldLabel>
-        <FamilyInput light inputMode="numeric" value={pct} onChange={(e) => setPct(e.target.value)} />
-        <FamilyFieldLabel light>Saved (NPR)</FamilyFieldLabel>
-        <FamilyInput light inputMode="numeric" value={saved} onChange={(e) => setSaved(e.target.value)} />
-        <FamilyFieldLabel light>Target (NPR)</FamilyFieldLabel>
-        <FamilyInput light inputMode="numeric" value={target} onChange={(e) => setTarget(e.target.value)} />
+        <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+        <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
+        <FamilyFieldLabel light={light}>Progress %</FamilyFieldLabel>
+        <FamilyInput light={light} inputMode="numeric" value={pct} onChange={(e) => setPct(e.target.value)} />
+        <FamilyFieldLabel light={light}>Saved (NPR)</FamilyFieldLabel>
+        <FamilyInput light={light} inputMode="numeric" value={saved} onChange={(e) => setSaved(e.target.value)} />
+        <FamilyFieldLabel light={light}>Target (NPR)</FamilyFieldLabel>
+        <FamilyInput light={light} inputMode="numeric" value={target} onChange={(e) => setTarget(e.target.value)} />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>
@@ -491,12 +491,12 @@ function HubInsightOverlay({
   return (
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add insight" : "Edit insight"} light={light}>
       <div className="space-y-3">
-        <FamilyFieldLabel light>Title</FamilyFieldLabel>
-        <FamilyInput light value={title} onChange={(e) => setTitle(e.target.value)} />
-        <FamilyFieldLabel light>Body</FamilyFieldLabel>
-        <FamilyTextarea light value={body} onChange={(e) => setBody(e.target.value)} />
-        <FamilyFieldLabel light>Tone</FamilyFieldLabel>
-        <FamilySelect light value={tone} onChange={(e) => setTone(e.target.value as AiInsight["tone"])}>
+        <FamilyFieldLabel light={light}>Title</FamilyFieldLabel>
+        <FamilyInput light={light} value={title} onChange={(e) => setTitle(e.target.value)} />
+        <FamilyFieldLabel light={light}>Body</FamilyFieldLabel>
+        <FamilyTextarea light={light} value={body} onChange={(e) => setBody(e.target.value)} />
+        <FamilyFieldLabel light={light}>Tone</FamilyFieldLabel>
+        <FamilySelect light={light} value={tone} onChange={(e) => setTone(e.target.value as AiInsight["tone"])}>
           <option value="positive">Positive</option>
           <option value="watch">Watch</option>
           <option value="neutral">Neutral</option>
@@ -540,14 +540,14 @@ function HubContactOverlay({
   return (
     <FamilyOverlay open onClose={onClose} title={modal.mode === "add" ? "Add contact" : "Edit contact"} light={light}>
       <div className="space-y-3">
-        <FamilyFieldLabel light>Name</FamilyFieldLabel>
-        <FamilyInput light value={name} onChange={(e) => setName(e.target.value)} />
-        <FamilyFieldLabel light>Relation</FamilyFieldLabel>
-        <FamilyInput light value={relation} onChange={(e) => setRelation(e.target.value)} />
-        <FamilyFieldLabel light>Phone</FamilyFieldLabel>
-        <FamilyInput light value={phone} onChange={(e) => setPhone(e.target.value)} />
-        <FamilyFieldLabel light>Note (optional)</FamilyFieldLabel>
-        <FamilyInput light value={note} onChange={(e) => setNote(e.target.value)} />
+        <FamilyFieldLabel light={light}>Name</FamilyFieldLabel>
+        <FamilyInput light={light} value={name} onChange={(e) => setName(e.target.value)} />
+        <FamilyFieldLabel light={light}>Relation</FamilyFieldLabel>
+        <FamilyInput light={light} value={relation} onChange={(e) => setRelation(e.target.value)} />
+        <FamilyFieldLabel light={light}>Phone</FamilyFieldLabel>
+        <FamilyInput light={light} value={phone} onChange={(e) => setPhone(e.target.value)} />
+        <FamilyFieldLabel light={light}>Note (optional)</FamilyFieldLabel>
+        <FamilyInput light={light} value={note} onChange={(e) => setNote(e.target.value)} />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         <FamilyBtnGhost light={light} onClick={onClose}>

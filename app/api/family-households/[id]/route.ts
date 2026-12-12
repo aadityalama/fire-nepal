@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
+  enrichHouseholdMembers,
   getActiveMembership,
   leaveHousehold,
   listMembers,
@@ -37,7 +38,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
       const msg = formatFamilyHouseholdDbError(modeErr.message);
       return bad(msg, isFamilyHouseholdSchemaMissingError(modeErr.message) ? 503 : 500);
     }
-    const members = await listMembers(sb, id);
+    const members = await enrichHouseholdMembers(await listMembers(sb, id));
     const { data: invites } = await sb
       .from("family_household_invitations")
       .select("id,household_id,email,invited_by,status,expires_at,accepted_by,accepted_at,created_at")

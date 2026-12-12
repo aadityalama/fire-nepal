@@ -125,6 +125,6 @@ After migrations, insert the auth user’s UUID into **`public.admin_users`** (S
 
 ## Auth URLs in code
 
-Sign-up uses `emailRedirectTo` → `{origin}/auth/callback`. Password reset (`POST /api/auth/request-password-reset`) uses the same `{origin}` with `redirectTo` → `/auth/callback?next=/dashboard/security?pw=1`. Resend verification passes the same `emailRedirectTo`.
+Sign-up uses `emailRedirectTo` → `{origin}/auth/callback`. Password reset (`POST /api/auth/request-password-reset`) uses the same `{origin}` with `redirectTo` → `/auth/callback?next=/reset-password?mode=set`. OTP verification uses `verifyOtp` type `recovery`. Resend verification passes the same `emailRedirectTo`.
 
 The app resolves `{origin}` as **`NEXT_PUBLIC_SITE_URL`** (trimmed, no trailing slash) when set; otherwise the **browser** uses `window.location.origin`, and **forgot-password API routes** use the incoming request origin. Set `NEXT_PUBLIC_SITE_URL=https://firenepal.com` on Vercel Production so email links always target the live site. Ensure those full URLs are allowed under **Redirect URLs** as above.

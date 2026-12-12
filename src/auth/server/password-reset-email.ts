@@ -1,13 +1,17 @@
+import { buildLegacyPasswordResetOtpEmail, buildPasswordChangedSecurityEmail } from "@/auth/server/password-recovery-email-template";
+import { maskEmailForLogs } from "@/lib/auth/password-recovery";
+import { FIRE_NEPAL_CANONICAL_ORIGIN } from "@/lib/brand/site-seo";
+import { resolveApprovalEmailLogoUrl } from "@/lib/membership-approval-email/email-templates";
 import { resolveResendFromAddress, sendEmailViaResend } from "@/lib/resend-api";
 
-const LOG_PREFIX = "[FIRE Nepal auth][password-reset-email]";
+/**
+ * Stable public logo for transactional security emails.
+ * Must be non-redirecting HTTPS that returns HTTP 200 + image/png (email clients
+ * often fail on apex→www 307s and Vercel preview SSO URLs).
+ */
+export const FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL = `${FIRE_NEPAL_CANONICAL_ORIGIN}/email-logo.png`;
 
-function maskRecipient(email: string): string {
-  const [local, domain] = email.split("@");
-  if (!domain) return "(invalid)";
-  const safeLocal = local.length <= 2 ? "***" : `${local.slice(0, 2)}…`;
-  return `${safeLocal}@${domain}`;
-}
+const LOG_PREFIX = "[FIRE Nepal auth][password-reset-email]";
 
 export type SendPasswordResetEmailResult =
   | { ok: true; resendId?: string; httpStatus: number }
@@ -17,40 +21,26 @@ export async function sendPasswordResetOtpEmail(params: {
   toEmail: string;
   otp: string;
   expiresInMinutes: number;
+  resetPageUrl?: string;
 }): Promise<SendPasswordResetEmailResult> {
-  const { toEmail, otp, expiresInMinutes } = params;
+  const { toEmail, otp, expiresInMinutes, resetPageUrl } = params;
   const from = resolveResendFromAddress();
-  const subject = `${otp} is your FIRE Nepal password reset code`;
+  const built = buildLegacyPasswordResetOtpEmail({
+    otp,
+    expiresInMinutes,
+    logoUrl: resolveApprovalEmailLogoUrl(),
+    resetPageUrl,
+  });
 
-  const text = [
-    "Hi,",
-    "",
-    `Your FIRE Nepal password reset code is: ${otp}`,
-    "",
-    `This code expires in ${expiresInMinutes} minutes.`,
-    "",
-    "If you did not request a reset, you can ignore this email.",
-    "",
-    "— FIRE Nepal",
-  ].join("\n");
-
-  const html = `<!doctype html>
-<html><body style="font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;">
-  <p style="margin:0 0 8px;">Password reset code:</p>
-  <p style="margin:16px 0;font-size:28px;font-weight:800;letter-spacing:0.2em;color:#6ee7b7;">${escapeHtml(otp)}</p>
-  <p style="margin:0 0 24px;color:#94a3b8;font-size:14px;">Expires in ${expiresInMinutes} minutes.</p>
-  <p style="margin:0;color:#64748b;font-size:13px;">If you did not request this, you can ignore this message.</p>
-</body></html>`;
-
-  const masked = maskRecipient(toEmail);
+  const masked = maskEmailForLogs(toEmail);
   console.info(`${LOG_PREFIX} send_attempt`, JSON.stringify({ to: masked }));
 
   const r = await sendEmailViaResend({
     from,
     to: [toEmail],
-    subject,
-    text,
-    html,
+    subject: built.subject,
+    text: built.text,
+    html: built.html,
   });
 
   if (r.ok) {
@@ -61,10 +51,39 @@ export async function sendPasswordResetOtpEmail(params: {
   return { ok: false, httpStatus: r.status, message: r.message };
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+/** Best-effort security notice after password change — never includes passwords or tokens. */
+export async function sendPasswordChangedSecurityNotice(params: {
+  toEmail: string;
+  siteOrigin?: string;
+}): Promise<SendPasswordResetEmailResult | { ok: true; skipped: "resend_not_configured" }> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) {
+    return { ok: true, skipped: "resend_not_configured" };
+  }
+
+  // Always use the canonical production origin for links + logo so preview
+  // deployments and FIRE_NEPAL_LOGO_URL apex redirects cannot break the image.
+  const built = buildPasswordChangedSecurityEmail({
+    toEmail: params.toEmail,
+    changedAtIso: new Date().toISOString(),
+    logoUrl: FIRE_NEPAL_PASSWORD_CHANGED_LOGO_URL,
+    signInUrl: `${FIRE_NEPAL_CANONICAL_ORIGIN}/login`,
+  });
+  const masked = maskEmailForLogs(params.toEmail);
+  console.info(`${LOG_PREFIX} security_notice_attempt`, JSON.stringify({ to: masked }));
+
+  const r = await sendEmailViaResend({
+    from: resolveResendFromAddress(),
+    to: [params.toEmail],
+    subject: built.subject,
+    text: built.text,
+    html: built.html,
+  });
+
+  if (r.ok) {
+    console.info(`${LOG_PREFIX} security_notice_ok`, JSON.stringify({ to: masked, httpStatus: r.status }));
+    return { ok: true, resendId: r.id, httpStatus: r.status };
+  }
+  console.error(`${LOG_PREFIX} security_notice_failed`, JSON.stringify({ to: masked, httpStatus: r.status }));
+  return { ok: false, httpStatus: r.status, message: r.message };
 }

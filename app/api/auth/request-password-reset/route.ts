@@ -1,5 +1,16 @@
 import { createClient } from "@supabase/supabase-js";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import {
+  PASSWORD_RECOVERY_GENERIC_OK,
+  PASSWORD_RECOVERY_OTP_TARGET_MINUTES,
+  PASSWORD_RECOVERY_REQUEST_MAX_PER_HOUR,
+  PASSWORD_RECOVERY_RESEND_COOLDOWN_SEC,
+  buildPasswordRecoveryRedirectTo,
+  isValidRecoveryEmail,
+  maskEmailForLogs,
+  normalizeRecoveryEmail,
+} from "@/lib/auth/password-recovery";
+import { checkRateLimit } from "@/lib/api/rate-limit";
 import { getSiteOriginForServerAuthRedirect } from "@/lib/public-site-url";
 import { getSupabaseAnonKey, getSupabaseUrl, isSupabaseConfigured } from "@/lib/supabase/config";
 
@@ -9,16 +20,29 @@ const LOG_PREFIX = "[FIRE Nepal auth][request-password-reset]";
 
 type Body = { email?: string };
 
-function maskEmail(email: string): string {
-  const [local, domain] = email.split("@");
-  if (!domain) return "(invalid)";
-  const safeLocal = local.length <= 2 ? "***" : `${local.slice(0, 2)}…`;
-  return `${safeLocal}@${domain}`;
-}
-
-export async function POST(req: Request) {
+/**
+ * Starts Supabase Auth password recovery (`resetPasswordForEmail`).
+ * Always returns a generic success payload for valid emails to prevent account enumeration.
+ * Delivery depends on Supabase Auth custom SMTP (Resend) + the Reset password email template.
+ */
+export async function POST(req: NextRequest) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "Supabase is not configured for this host." }, { status: 503 });
+  }
+
+  const ipLimit = checkRateLimit(req, {
+    windowMs: 60 * 60_000,
+    max: PASSWORD_RECOVERY_REQUEST_MAX_PER_HOUR,
+    keyPrefix: "pw-reset-request-ip",
+  });
+  if (!ipLimit.ok) {
+    return NextResponse.json(
+      {
+        error: `Too many reset requests. Try again in ${ipLimit.retryAfterSec} seconds.`,
+        retryAfterSec: ipLimit.retryAfterSec,
+      },
+      { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSec) } },
+    );
   }
 
   let body: Body;
@@ -28,9 +52,25 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-  if (!email.includes("@")) {
+  const email = normalizeRecoveryEmail(body.email);
+  if (!isValidRecoveryEmail(email)) {
     return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+  }
+
+  const emailLimit = checkRateLimit(req, {
+    windowMs: PASSWORD_RECOVERY_RESEND_COOLDOWN_SEC * 1000,
+    max: 1,
+    keyPrefix: "pw-reset-request-email",
+    bucketKey: email,
+  });
+  if (!emailLimit.ok) {
+    // Still generic — do not reveal whether the account exists.
+    return NextResponse.json({
+      ok: true as const,
+      message: PASSWORD_RECOVERY_GENERIC_OK,
+      resendAfterSec: emailLimit.retryAfterSec,
+      expiresInMinutes: PASSWORD_RECOVERY_OTP_TARGET_MINUTES,
+    });
   }
 
   const origin = getSiteOriginForServerAuthRedirect(req);
@@ -45,25 +85,26 @@ export async function POST(req: Request) {
     );
   }
 
-  const nextPath = "/dashboard/security?pw=1";
-  const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent(nextPath)}`;
+  const redirectTo = buildPasswordRecoveryRedirectTo(origin);
 
   console.info(
     LOG_PREFIX,
     JSON.stringify({
       event: "reset_request_received",
-      email: maskEmail(email),
+      email: maskEmailForLogs(email),
       originUsed: origin,
     }),
   );
 
-  const supabase = createClient(getSupabaseUrl(), getSupabaseAnonKey());
+  const supabase = createClient(getSupabaseUrl(), getSupabaseAnonKey(), {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
 
   console.info(
     LOG_PREFIX,
     JSON.stringify({
       event: "supabase_reset_attempt",
-      email: maskEmail(email),
+      email: maskEmailForLogs(email),
       redirectToHost: (() => {
         try {
           return new URL(redirectTo).host;
@@ -82,31 +123,45 @@ export async function POST(req: Request) {
       LOG_PREFIX,
       JSON.stringify({
         event: "supabase_reset_rejected",
-        email: maskEmail(email),
+        email: maskEmailForLogs(email),
         message: err.message,
         ...(typeof err.status === "number" ? { status: err.status } : {}),
         ...(typeof err.code === "string" && err.code.length > 0 ? { code: err.code } : {}),
         ...(typeof err.name === "string" && err.name.length > 0 ? { name: err.name } : {}),
       }),
     );
-    return NextResponse.json(
-      {
-        error:
-          error.message ||
-          "Password reset could not be started. Check Supabase redirect URL allowlist and email settings.",
-      },
-      { status: 400 },
+    // Enumeration protection: still return generic OK for typical Auth failures
+    // (unknown user is already silent; redirect/SMTP misconfig is operator-visible via logs).
+    const msg = (err.message || "").toLowerCase();
+    const isConfigError =
+      msg.includes("redirect") ||
+      msg.includes("site url") ||
+      msg.includes("not authorized") ||
+      msg.includes("smtp");
+    if (isConfigError) {
+      return NextResponse.json(
+        {
+          error:
+            "Password reset could not be started. Check Supabase redirect URL allowlist and Auth email / SMTP settings.",
+        },
+        { status: 400 },
+      );
+    }
+  } else {
+    console.info(
+      LOG_PREFIX,
+      JSON.stringify({
+        event: "supabase_reset_accepted",
+        email: maskEmailForLogs(email),
+        note: "GoTrue accepted the request; delivery depends on Supabase Auth email/SMTP configuration.",
+      }),
     );
   }
 
-  console.info(
-    LOG_PREFIX,
-    JSON.stringify({
-      event: "supabase_reset_accepted",
-      email: maskEmail(email),
-      note: "GoTrue accepted the request; delivery depends on Supabase Auth email/SMTP configuration.",
-    }),
-  );
-
-  return NextResponse.json({ ok: true as const });
+  return NextResponse.json({
+    ok: true as const,
+    message: PASSWORD_RECOVERY_GENERIC_OK,
+    resendAfterSec: PASSWORD_RECOVERY_RESEND_COOLDOWN_SEC,
+    expiresInMinutes: PASSWORD_RECOVERY_OTP_TARGET_MINUTES,
+  });
 }

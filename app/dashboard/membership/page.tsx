@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { FireMembershipPage } from "@/components/dashboard/FireMembershipPage";
 
 export const metadata: Metadata = {
@@ -8,5 +9,9 @@ export const metadata: Metadata = {
 };
 
 export default function DashboardMembershipPage() {
-  return <FireMembershipPage />;
+  return (
+    <Suspense fallback={null}>
+      <FireMembershipPage />
+    </Suspense>
+  );
 }
